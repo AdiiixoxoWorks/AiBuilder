@@ -221,7 +221,10 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
                     pass
             if hotkey_listener:
                 hotkey_listener.stop()
-            db.close()
+            try:
+                engine.shutdown()
+            finally:
+                db.close()
 
     app = FastAPI(lifespan=lifespan)
 
