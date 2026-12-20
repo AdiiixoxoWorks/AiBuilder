@@ -17,6 +17,10 @@ A local web app that helps you plan and build Minecraft structures using **only 
 - **AI providers** — local Mock rules (default, no network), official Freebuff API (text-only; no images are ever sent), NVIDIA NIM hosted API (build.nvidia.com free trial tier; cloud, needs internet), local Ollama (offline, optional vision), and any OpenAI-compatible endpoint (external image sharing is off by default).
 - **Logs, screenshots, projects** — local SQLite, local image/screenshot folders, timestamped logs with secret redaction, `.txt`/`.ndjson` export, retention pruning.
 
+## Builder roadmap: image-to-blueprint
+
+The next builder milestone is to turn uploaded reference images into a concrete voxel blueprint that can be inspected before approval. The intended experience includes an orbitable 3D block preview, layer-by-layer maps, four elevations, dimensions, exact material totals, and visible labels for inferred geometry. The preview and construction steps must use the same validated block data; an image or prose plan alone is not a blueprint. See [docs/BLUEPRINT_PREVIEW.md](docs/BLUEPRINT_PREVIEW.md) for the data contract, safety boundaries, integration points, and acceptance criteria. **This is a specification for planned work, not a claim that the blueprint renderer or voxel generator is already implemented.**
+
 ## Hard safety boundary
 
 - **GUI-only.** No mods, RCON, Minecraft commands (`/fill`, `/setblock`, `/give`), world-file or memory access, schematic pasting, protocol bots, or anti-cheat bypasses.
@@ -118,6 +122,7 @@ The backend suite uses the watermarked `FakeBackend` and temporary data folders.
 - [Environment audit](docs/ENVIRONMENT_AUDIT.md)
 - [Limitations](docs/LIMITATIONS.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Image-to-blueprint specification](docs/BLUEPRINT_PREVIEW.md)
 
 ## Configuration
 
