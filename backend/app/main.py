@@ -704,7 +704,15 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         job = db.get_job(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
-        return {"job": job}
+        # Put operational state first for clients and useful failure diagnostics.
+        ordered = ("id", "status", "pause_reason", "current_task", "errors", "verified_actions",
+                   "project_id", "plan_id", "kind", "mode", "plan_version", "current_phase_id",
+                   "current_step_id", "current_step_index", "repeat_index", "step_index",
+                   "completed_step_ids", "started_at", "updated_at", "ended_at",
+                   "last_verified_action", "last_verification", "manual_since_pause",
+                   "recovered_from_checkpoint", "recovered_checkpoint_id", "total_actions_planned")
+        public = {key: job[key] for key in ordered if key in job}
+        return {"job": public}
 
     @app.post(f"{API}/jobs/{'{job_id}'}/pause")
     def pause_job(job_id: str) -> dict[str, Any]:
