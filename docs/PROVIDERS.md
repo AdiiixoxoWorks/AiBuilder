@@ -67,3 +67,18 @@ If a provider call fails (timeout, HTTP error, bad JSON, missing key), the app r
 ## Testing a provider
 
 `POST /api/v1/providers/test` (or **Test provider** in the UI) sends a minimal request. Results are shown in the UI and logged with latency and status. The test result is cleared when provider settings change.
+
+### Blueprint proposal use
+
+The Blueprint & Terrain page can optionally ask the active provider for a structured design proposal (`use_ai: true`). The provider must be configured and reachable; with no key the request fails with `provider_not_configured` and no blueprint is created. Provider rate limits return `429 provider_rate_limited`. Model JSON is parsed and validated by code; malformed or out-of-bounds proposals return `blueprint_ai_invalid`. Images are sent only when the provider supports vision and external image sharing is enabled.
+
+### Manual live NVIDIA test
+
+With a real key available in the environment (never committed):
+
+```bash
+cd backend
+RUN_NVIDIA_LIVE=1 NVIDIA_API_KEY=your_key_here ../.venv/bin/python -m pytest tests/test_nvidia_live_manual.py -q -s
+```
+
+This makes a small real chat request and a blueprint proposal request against `https://integrate.api.nvidia.com/v1` with `nvidia/nemotron-3.5-super-vl-120b-a12b` (override with `NVIDIA_MODEL`). The test is skipped in normal runs. It was **not run** during the 2026-12-20 session because no key was available.

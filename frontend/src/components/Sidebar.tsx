@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Activity,
+  Box,
   Cpu,
   FileText,
   Folder,
@@ -27,6 +28,7 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: 'Build',
     items: [
       { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={15} /> },
+      { id: 'blueprint', label: 'Blueprint & Terrain', icon: <Box size={15} /> },
       { id: 'new', label: 'New Build', icon: <Plus size={15} /> },
       { id: 'projects', label: 'Projects', icon: <Folder size={15} /> },
       { id: 'plans', label: 'Saved Plans', icon: <FileText size={15} /> },

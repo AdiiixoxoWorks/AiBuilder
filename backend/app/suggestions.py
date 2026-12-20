@@ -389,7 +389,13 @@ class SuggestionService:
         plan = Plan.model_validate(plan_dict)
         instruction = next((p.get("instruction") for p in s.proposed_steps if p.get("kind") == "revise" and p.get("instruction")), None)
         if instruction:
-            revised = planner.revise_plan(plan, str(instruction), provider_label=f"accepted suggestion: {s.title}")
+            version = self.db.next_blueprint_version(s.project_id)
+            bp_out: dict = {}
+            revised = planner.revise_plan(plan, str(instruction), provider_label=f"accepted suggestion: {s.title}", blueprint_out=bp_out, blueprint_version=version)
+            if bp_out:
+                bp_out["project_id"] = s.project_id
+                bp_out["source_plan_id"] = revised.id
+                self.db.save_blueprint(bp_out)
             revised.revisions[-1].summary = f"Accepted suggestion '{s.title}': " + revised.revisions[-1].summary
         else:
             revised = plan.model_copy(deep=True)

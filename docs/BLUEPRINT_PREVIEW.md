@@ -1,102 +1,110 @@
-# Image-to-Blueprint Builder
+# Voxel Blueprint & Terrain Pipeline
 
-## Goal
+This document describes the implemented blueprint workflow. It replaces the earlier aspirational design note.
 
-When a user uploads a reference image, the builder must show a concrete, inspectable Minecraft blueprint before construction. A written plan and a color palette are not a blueprint. The preview must describe the actual block layout the builder intends to place.
+## Implemented workflow
 
-## User workflow
+1. Create a project (New Build) and choose **Exact-Coordinate Mode** or **Terrain-Adaptive Mode** and the front direction.
+2. Open **Blueprint & Terrain** in the sidebar (or the Blueprint button on a project/plan card).
+3. Generate a validated voxel blueprint:
+   - **Exact-Coordinate Mode**: dimensions (3–41 wide, 3–41 deep, 3–40 high) or two opposite world corners (inclusive), optional height override, front direction, style, palette, roof style, detail level, and optional AI proposal.
+   - **Terrain-Adaptive Mode**: requires a saved terrain survey and a footprint origin or captured location. Builds a stepped or support-pillar foundation and records fill/excavation.
+4. Inspect the blueprint in the interactive editor: 3D orbit (drag), zoom, pan (Shift+drag), grid, axes, terrain overlay, layer isolation, material visibility, top-down floor plans, and front/side elevations. Click any voxel to see local and world coordinates, role and phase.
+5. Edit the real voxel data: add a block, remove the selected block, paint the selected block, replace a material everywhere, rebuild geometry with new dimensions/orientation, or regenerate all / palette / roof / foundation / a layer / a section. Undo/redo covers block add, remove and paint edits. Every change creates a new blueprint version and recalculates materials and construction steps.
+6. Restore an earlier saved version from **Saved versions**. Restore copies the old geometry into a new version; history is kept.
+7. Review the exact material checklist: required count from voxels, stack count, remainder, stack size (item-specific, e.g. signs 16, buckets/tools 1, most blocks 64), role/category, optional reserve recommendation, and plan inventory status.
+8. Approve the blueprint and plan. Approval is bound to the blueprint id and design hash. Any edit, regeneration, restore, plan revision or dimension change resets approval to draft. A stale blueprint cannot be approved or used to start a job (`409 blueprint_stale`).
 
-1. Optionally enable **Build inside exact coordinates** and enter corner A (first / upper-left reference) and corner B (opposite / lower-right reference), each as Minecraft X, Y, Z block coordinates.
-2. Choose which cardinal direction the front facade/entrance should face (North, South, East, West) while setting the coordinates.
-3. Upload one or more reference images and describe the build.
-4. Generate a draft blueprint constrained to the inclusive coordinate bounds. Show image interpretation separately from geometry inferred by the AI.
-5. Before any construction, show the blueprint itself: a 3D overview, the full layer-by-layer plans, and front/back/left/right elevations. Let the user inspect the ground-floor layer first.
-6. Show a complete material checklist before construction starts: every block/material, total quantity, and a useful reserve recommendation. Clearly label plan-based quantities as estimates; once voxel geometry exists, derive exact block totals from that same geometry. For Survival, the user must gather/craft and confirm the listed materials before construction can start. Also show materials by construction phase so the user can gather in stages if desired.
-7. Let the user change footprint, height, orientation, palette substitutions, and detail level. Regenerate the affected geometry and material totals after edits.
-8. Show the original reference alongside the preview, dimensions, material totals, and uncertainty warnings.
-9. User reviews and approves a specific blueprint version. Any geometry, palette, coordinate, front-direction, or dimension edit invalidates approval.
-10. Only the approved blueprint can be converted into the existing guided placement plan. The first actual build layer must be the complete flooring/foundation layer from the approved lowest-layer blueprint; verify it before proceeding to framing/walls. The current GUI-only safety model remains in force: no automatic world edits, commands, mods, RCON, or schematic pasting.
+## Coordinate convention
 
-## Coordinate input semantics
+- Blueprint coordinates are local voxel coordinates: `x` 0..width-1, `y` 0..height-1 (up), `z` 0..depth-1.
+- Dimensions are **block counts**, not maximum offsets. Bounds are inclusive.
+- The **front facade / entrance is local `z = depth - 1`**. Door and entrance face this side.
+- `origin` is the world coordinate of local `(0,0,0)`.
+- Orientation transform:
+  - north: `(W-1-x, y, D-1-z)`
+  - south: `(x, y, z)`
+  - east (front → world +X): `(D span mapped to world X; world Z = origin.z + W-1-x)`
+  - west (front → world −X): world Z = origin.z + x, world X = origin.x + D-1-z
+  - east/west swap the world X and Z spans. See `backend/app/blueprint.py::transform_block_to_world` and tests in `backend/tests/test_blueprint_pipeline.py`.
+- Exact mode uses the inclusive corner bounds (`min..max` per axis) and accepts negative coordinates. Every transformed block is checked against those bounds; any block outside is rejected (`400 blueprint_invalid`). Rejected requests save nothing.
 
-- The user enters two opposite Minecraft world-coordinate corners: A is the first / upper-left reference corner; B is the last / opposite lower-right reference corner. Each corner contains integer X, Y, Z values.
-- Bounds are inclusive: `min(A.axis, B.axis)..max(A.axis, B.axis)` for each axis. Width = `abs(B.x - A.x) + 1`, depth = `abs(B.z - A.z) + 1`, and vertical span = `abs(B.y - A.y) + 1`.
-- The user explicitly selects the front direction at coordinate entry: North (-Z), South (+Z), East (+X), or West (-X). The entrance/front facade must face that direction.
-- The selected coordinates are world-space limits. Blueprint blocks are stored in local coordinates and transformed to world coordinates only through a single validated transform. Every transformed block must remain inside the inclusive bounds. Do not silently shift or expand the requested area.
-- The initial UI validates integer coordinates and current supported dimensions (width/depth 3–41, height 3–40). This is client-side validation only; equivalent backend validation is required before this can safely control construction.
+## Blueprint data model
 
-## Blueprint data contract
+Stored in the `blueprints` table (migration 2), one row per version per project:
 
-Use a versioned, deterministic voxel representation. Coordinates are local to the blueprint origin; X is width, Y is vertical height, and Z is depth.
+- `blueprint_id`, `project_id`, `source_plan_id`, `version`, `status` (`validated`, `approved`), `design_hash`, timestamps.
+- `dimensions`, `origin`, `orientation`, `construction_mode`, `bounds`, `bounds_locked`.
+- `blocks`: local `x,y,z`, `world {x,y,z}`, `material_id`, `role`, `category`, `phase`, `layer`, `confidence`.
+- `layers`: per-Y block count, phase, materials.
+- `material_totals` (exact counts) and `material_checklist` (stacks, remainder, stack size, role, reserve recommendation).
+- `terrain`: ground range, floor Y, fill/cut counts, strategy, footprint origin, ground map (with per-cell status), unknown cells, slope.
+- `terrain_changes`: fill blocks and excavation blocks (world coordinates).
+- `protected_areas`, `uncertainties`, `warnings`, `validation_errors`, `validation_warnings`, `confidence`, `observation_status`, `provider_used`, `generation`.
+- Plan carries `blueprint_id`, `blueprint_version`, `blueprint_hash`, `blueprint_meta`; steps and finish materials are derived only from these validated voxels.
 
-```json
-{
-  "schema_version": 1,
-  "blueprint_id": "stable-id",
-  "source_plan_id": "plan-id",
-  "version": 1,
-  "dimensions": { "width": 15, "height": 12, "depth": 13 },
-  "origin": { "x": 0, "y": 0, "z": 0 },
-  "orientation": "north",
-  "blocks": [
-    { "x": 0, "y": 0, "z": 0, "material_id": "stone_bricks", "role": "foundation", "confidence": 0.96 }
-  ],
-  "layers": [
-    { "y": 0, "label": "Foundation", "block_count": 169 }
-  ],
-  "material_totals": [{ "material_id": "stone_bricks", "count": 169 }],
-  "uncertainties": ["Rear wall layout inferred from the front reference image."],
-  "approved_at": null
-}
-```
+Limits: width/depth 41, height 40, maximum 8192 blocks, maximum 3000 plan steps, maximum 9 palette entries, observations capped at 5000, protected areas at 500.
 
-This is an illustrative schema, not generated output. Coordinates and counts must be validated and computed by code, not trusted from free-form model text.
+## Deterministic generator and edits
 
-## Preview requirements
+- `generate_blocks` builds a house shell: complete floor/foundation layer at `y=0`, wall framing at corners, doorway on the front, windows, wall material, lighting, and stepped or flat roof. Hidden sides and interiors of reference images are inferred, not measured.
+- `edit_blueprint` supports add/remove/set block, material replacement, dimensions, orientation and palette. Unknown/out-of-bounds blocks, duplicates, unsupported blocks and limit violations raise a validation error before saving.
+- `regenerate_blueprint` updates the actual voxel grid for scope `all`, `palette`, `roof`, `foundation`, `layer` or `section` (`foundation`, `structure`, `walls`, `roof`, `details`). It preserves terrain metadata when present but does not re-run terrain adaptation.
+- Every change allocates the next blueprint version and rebuilds plan steps and material lines.
 
-- **3D view:** orbit, zoom, pan, toggle grid/axes, hide individual materials, and switch between solid and transparent views.
-- **Layer view:** select a Y level and see a top-down block-by-block map with a material legend.
-- **Elevations:** front, back, left, and right views; unknown or inferred sides must be visibly marked.
-- **Material report:** list every material with quantity before construction. When a validated voxel blueprint exists, calculate exact counts from its blocks; before that, label the existing plan-based BOM as an estimate. Include reserve guidance and optional totals grouped by build phase.
-- **Reference comparison:** original image beside the preview, with visible facts and inferred details separated.
-- **Scale controls:** preserve aspect ratio and show dimensions in Minecraft blocks.
-- **World coordinates:** show corner A, corner B, inclusive world bounds, and the chosen front direction; reject out-of-bounds placements before approval.
-- **Edit controls:** dimensions, orientation, palette mapping, and detail level. Changes produce a new version and require re-approval.
-- **Export:** JSON blueprint for debugging/reproducibility. Do not claim schematic export or direct world import unless separately implemented and reviewed.
+## AI proposal validation
 
-## Generation and validation
+- Optional AI proposal is used only when the request sets `use_ai: true`.
+- Chat-completions JSON proposal is requested from the active provider. Vision/images are sent only when the provider supports vision and external image sharing is enabled.
+- The proposal is untrusted input. `validate_proposal` sanitizes variant, roof/detail options, palette and confidence. Proposed blocks go through the same `validate_blueprint` validation (bounds, integer coordinates, duplicates, supported block IDs, limits). Invalid proposals return `400 blueprint_ai_invalid`; provider errors return clear codes (for example `429 provider_rate_limited`, `400 provider_not_configured`). No silent provider substitution occurs.
+- The AI never bypasses voxel validation, approval, or action-level GUI approvals.
 
-1. Analyze image(s) with a vision-capable provider only when the user has enabled image sharing for that provider. Respect the existing external-image-sharing opt-in.
-2. Produce a structured geometry proposal: building parts, bounds, surfaces, openings, roof form, and material assignments.
-3. Convert the proposal into a voxel grid with deterministic geometry helpers. Do not use a language model to enumerate thousands of independent blocks without validation.
-4. Validate bounds, allowed material IDs, duplicate coordinates, unsupported blocks, maximum block count, and total dimensions. Reject or repair invalid geometry before preview.
-5. Recompute layers and material totals from the validated voxel list.
-6. Render the exact same validated voxel data that will be used to create the guided build steps. Do not render a decorative mockup that differs from the construction plan.
-7. Display confidence and uncertainty. A single perspective image cannot reveal exact dimensions, hidden rooms, or unseen sides; these must be labelled as inferred and editable.
-8. Snapshot blueprint data and its hash into the approved plan version. Any change to the geometry or palette invalidates approval.
+## Terrain-Adaptive Mode
 
-## Integration points
+### Location capture
 
-- `backend/app/planner.py`: image interpretation and plan creation; add a separate geometry generation stage rather than overloading prose interpretation.
-- `backend/app/models.py`: typed blueprint, voxel, layer, material-total, and approval-version schemas.
-- `backend/app/main.py`: authenticated endpoints to retrieve/regenerate a blueprint and layer data.
-- `frontend/src/types.ts`: shared blueprint types.
-- `frontend/src/components/BlueprintPreview.tsx`: interactive preview and layer viewer.
-- `frontend/src/components/Modals.tsx` or the plan review surface: require blueprint review before plan approval.
-- Existing material/BOM code: derive finish-material counts from the voxel blueprint and reconcile with recipe/raw-input estimates for Survival mode.
-- Existing safety validator and engine: continue to approve and verify every GUI action; blueprint approval is not permission to bypass action-level approvals.
+- The **Capture Build Location** button cannot read Minecraft coordinates from a screenshot. With empty fields it returns `captured: false` and explains how to read coordinates from the game.
+- The user enters X, Y, Z (and optional world/dimension) manually. The stored location is `estimated` / source `manual` unless the user ticks **I compared these coordinates with Minecraft and confirm them**, which stores `confirmed` / `user-confirmed`. Unverified values are labelled unverified in the UI.
 
-## Acceptance criteria
+### Guided terrain survey
 
-- An uploaded image produces a blueprint preview before the user can approve a build plan.
-- Before the first Minecraft placement, the user can inspect the whole blueprint and each layer, and sees a complete material list with quantities.
-- The first construction phase lays the entire approved ground-floor/foundation layer before walls or roof; its completion is checked against the layer plan.
-- The 3D preview, layer maps, material totals, and generated guided steps derive from the same validated block data.
-- Selecting any layer shows the exact blocks and palette legend at that height.
-- All four elevations and the 3D view are available.
-- Inferred/unknown geometry is visibly disclosed.
-- Editing dimensions, orientation, blocks, or palette increments the blueprint version and invalidates prior approval.
-- Invalid coordinates, unsupported materials, duplicate positions, and over-limit builds are rejected before construction.
-- Tests cover geometry validation, deterministic material totals, layer projection, approval invalidation, and image-analysis fallback when vision is unavailable.
-- The fake backend can exercise the whole review flow without touching Minecraft.
-- Real GUI execution remains unverified until tested against a running Minecraft Java Edition client on macOS.
+- Observations are `{x, z, elevation, surface, status, confidence, source, needs_inspection, note}` with status `confirmed`, `estimated` or `unknown`. Unknown cells require no elevation; duplicated cells and invalid values are rejected (`terrain_invalid`).
+- The UI provides a grid helper (inclusive rectangle, ground base Y, elevation change per +Z, status, surface), single-cell add/edit/remove, and protected area cells.
+- This is a guided survey, not an automatic 3D scan. Unseen terrain stays unknown; unknown cells are flagged, lower confidence and appear in warnings. Saving observations does not change the Minecraft world.
+
+### Footprint evaluation
+
+- `POST /terrain/evaluate` scores candidate footprints against observed cells, slope, obstacles (`water`, `lava`, `tree`, `building`, `cliff`), unknown/missing cells, distance from the chosen center, and protected cells.
+- Any footprint touching a protected cell is skipped. A candidate is feasible only when every cell is observed, obstacle-free, within the slope limit and avoids protected cells.
+- If nothing fits, the response explains why. The UI lets you pick a candidate origin or survey more cells.
+
+### Foundation adaptation
+
+- `adapt_blueprint_to_terrain` builds a foundation down to each observed ground cell up to `floor_y = max_ground + floor_offset` (calculated over the footprint; unknown cells use the highest observed elevation as a conservative fallback and are marked estimated/unknown).
+- Strategies: `stepped_fill` (solid fill below every footprint cell) and `support_pillars` (fill only at perimeter/corner pillar positions; fewer fill blocks, open gaps disclosed in warnings).
+- Excavation is never automatic: if lowering the floor would cut blocks, generation fails unless `max_cut` covers the count. Approved excavation creates approval-gated `remove_at_crosshair` steps in `phase_terrain`.
+- Fill is limited by `max_fill`; exceeding it fails with a clear error. Terrain blueprint dimensions grow in height to include the foundation and the plan includes `phase_terrain` before `phase_foundation`.
+- Protected areas are stored with the blueprint; any overlap rejects the request.
+- The preview shows terrain fill/cut overlays, foundation summary, unknown cells, confidence and protects. The plan requires explicit approval before any terrain step runs.
+- If real terrain differs at construction time, the controller pauses on verification mismatch; the user updates the survey and regenerates/approves. The terrain is only as accurate as the observations entered.
+
+## Construction and verification still use guided aim
+
+- Steps list the exact world coordinates (`X=.., Y=.., Z=..`) from the blueprint, ordered foundation/terrain fill → walls → roof → details, chunked into at most 12 blocks per placement step with a repeat count.
+- **The controller does not auto-aim the camera.** Every placement remains a guided `place_at_crosshair` step: the user aims at the listed target, attests, and approves each repeat. A mouse click is not proof of the correct block; before/after screenshots verify a visible change only.
+- Exact-coordinate placement is therefore **coordinate-planned and displayed**, not automatically executed until real GUI acceptance testing succeeds.
+
+## Acceptance status
+
+Verified by automated tests (`tests/test_blueprint_pipeline.py`):
+
+- deterministic blueprint drives plan materials/steps and foundation-first order;
+- exact corners, inclusive bounds, negative coordinates, north/south/east/west transforms and fronts;
+- validation rejections for bad corners, height override, duplicates, out-of-bounds, unsupported blocks, stale/mismatched approval;
+- edit/regenerate/dimension/palette changes recalculate materials and steps and reset approval; version snapshot restore;
+- terrain survey validation, honest capture, footprint evaluation, protected areas, unknown cells, stepped fill vs pillars, fill/cut limits, approval-gated excavation;
+- mocked AI proposal acceptance, malformed/out-of-bounds rejection, provider rate-limit and missing-key errors without silent substitution;
+- full simulated job completion from a blueprint plan, including exact world coordinates in placement approvals, checkpoints, restart persistence;
+- optional manual live NVIDIA test in `tests/test_nvidia_live_manual.py` (skipped unless `RUN_NVIDIA_LIVE=1` and `NVIDIA_API_KEY` are set).
+
+Not verified: real NVIDIA API request, real Minecraft GUI placement accuracy for coordinates, real camera/focus behavior, and macOS permissions.

@@ -115,7 +115,13 @@ class ChatService:
         plan = Plan.model_validate(plan_dict)
         was_approved = plan.status == "approved"
         label, _model, _ = self._provider_line()
-        revised = planner.revise_plan(plan, message, provider_label=label)
+        version = self.db.next_blueprint_version(project["id"])
+        bp_out: dict = {}
+        revised = planner.revise_plan(plan, message, provider_label=label, blueprint_out=bp_out, blueprint_version=version)
+        if bp_out:
+            bp_out["project_id"] = project["id"]
+            bp_out["source_plan_id"] = revised.id
+            self.db.save_blueprint(bp_out)
         self.db.save_plan(revised.model_dump())
         summary = revised.revisions[-1].summary
         self.hub.log(

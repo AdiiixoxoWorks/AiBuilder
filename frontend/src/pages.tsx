@@ -60,6 +60,7 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
     material_restrictions: '',
     protected_structures: "Do not touch existing structures, chests, farms or other players' property.",
     notes: '',
+    construction_mode: 'exact',
     use_coordinates: false,
     corner_a_x: '', corner_a_y: '', corner_a_z: '',
     corner_b_x: '', corner_b_y: '', corner_b_z: '',
@@ -110,7 +111,9 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
       return;
     }
     let coordinateInstruction = '';
-    if (form.use_coordinates) {
+    let exactCorners: { corner_a: any; corner_b: any } | null = null;
+    const useCoords = form.construction_mode === 'exact' && form.use_coordinates;
+    if (useCoords) {
       const keys = ['corner_a_x', 'corner_a_y', 'corner_a_z', 'corner_b_x', 'corner_b_y', 'corner_b_z'];
       if (keys.some((key) => String(form[key]).trim() === '' || !Number.isInteger(Number(form[key])))) {
         setLocalError('Enter whole-number X, Y and Z values for both corners.');
@@ -125,17 +128,24 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
         setLocalError(`The selected area is ${width} × ${height} × ${depth} blocks. Width/depth must be 3–41 and height 3–40 blocks.`);
         return;
       }
+      exactCorners = { corner_a: a, corner_b: b };
       coordinateInstruction = `\n\nEXACT MINECRAFT BUILD AREA (user supplied; do not reinterpret): First corner A (upper-left reference): X=${a.x}, Y=${a.y}, Z=${a.z}. Opposite corner B (lower-right reference): X=${b.x}, Y=${b.y}, Z=${b.z}. Inclusive bounds: X=${Math.min(a.x, b.x)}..${Math.max(a.x, b.x)}, Y=${Math.min(a.y, b.y)}..${Math.max(a.y, b.y)}, Z=${Math.min(a.z, b.z)}..${Math.max(a.z, b.z)}. Footprint=${width} blocks wide × ${depth} blocks deep; vertical span=${height} blocks. Front/entrance faces ${String(form.front_direction).toUpperCase()}. Place the front facade toward that direction. Keep every planned block inside these bounds. Do not move or expand the area. Treat Y as Minecraft vertical height.`;
     }
     setBusy?.('new-build');
     try {
       const payload = {
-        ...form,
         name: form.name.trim(),
         description: `${form.description.trim()}${coordinateInstruction}`,
-        footprint_w: form.use_coordinates ? Math.abs(Number(form.corner_b_x) - Number(form.corner_a_x)) + 1 : Math.min(41, Math.max(3, Math.floor(Number(form.footprint_w) || 9))),
-        footprint_d: form.use_coordinates ? Math.abs(Number(form.corner_b_z) - Number(form.corner_a_z)) + 1 : Math.min(41, Math.max(3, Math.floor(Number(form.footprint_d) || 9))),
-        height: form.use_coordinates ? Math.abs(Number(form.corner_b_y) - Number(form.corner_a_y)) + 1 : Math.min(40, Math.max(3, Math.floor(Number(form.height) || 6))),
+        mode: form.mode,
+        style: form.style,
+        palette_pref: form.palette_pref,
+        complexity: form.complexity,
+        material_restrictions: form.material_restrictions,
+        protected_structures: form.protected_structures,
+        notes: form.notes,
+        footprint_w: useCoords ? Math.abs(Number(form.corner_b_x) - Number(form.corner_a_x)) + 1 : Math.min(41, Math.max(3, Math.floor(Number(form.footprint_w) || 9))),
+        footprint_d: useCoords ? Math.abs(Number(form.corner_b_z) - Number(form.corner_a_z)) + 1 : Math.min(41, Math.max(3, Math.floor(Number(form.footprint_d) || 9))),
+        height: useCoords ? Math.abs(Number(form.corner_b_y) - Number(form.corner_a_y)) + 1 : Math.min(40, Math.max(3, Math.floor(Number(form.height) || 6))),
       };
       const res = await post('/projects', payload, { timeoutMs: 30000 });
       const pid = res.project.id;
@@ -147,7 +157,9 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
           uploadError = err?.message || 'Reference image upload failed.';
         }
       }
-      await onCreated?.(pid, uploadError);
+      const blueprintBody: any = { construction_mode: form.construction_mode, orientation: form.front_direction };
+      if (exactCorners) Object.assign(blueprintBody, exactCorners);
+      await onCreated?.(pid, uploadError, blueprintBody);
     } catch (err: any) {
       setLocalError(err?.message || 'Could not create the project.');
       onError?.(err?.message || 'Could not create the project.');
@@ -202,12 +214,27 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
             </div>
           </Panel>
 
-          <Panel kicker="Build site" title="World coordinates & front" icon={<Crosshair size={15} className="text-mcb-400" />} bodyClass="space-y-4 p-4">
-            <label className="flex items-start gap-2 rounded-lg border border-ink-700 bg-ink-900/50 p-3 text-xs">
+          <Panel kicker="Build site" title="Construction mode, world coordinates & front" icon={<Crosshair size={15} className="text-mcb-400" />} bodyClass="space-y-4 p-4">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <button type="button" onClick={() => set('construction_mode', 'exact')} className={`rounded-xl border p-3 text-left transition ${form.construction_mode === 'exact' ? 'border-mcb-500/70 bg-mcb-500/10 shadow-glow' : 'border-ink-700 bg-ink-900/50 hover:border-ink-500'}`}>
+                <div className="flex items-center justify-between"><span className="font-display text-sm font-semibold text-white">Exact-Coordinate Mode</span>{form.construction_mode === 'exact' && <Check size={15} className="text-mcb-400" />}</div>
+                <div className="mt-1 text-[11px] leading-relaxed text-ink-300">Build inside known bounds or dimensions. Blocks never leave the approved footprint and height. You can enter exact corners below or use the generated dimensions.</div>
+              </button>
+              <button type="button" onClick={() => set('construction_mode', 'terrain')} className={`rounded-xl border p-3 text-left transition ${form.construction_mode === 'terrain' ? 'border-mcb-500/70 bg-mcb-500/10 shadow-glow' : 'border-ink-700 bg-ink-900/50 hover:border-ink-500'}`}>
+                <div className="flex items-center justify-between"><span className="font-display text-sm font-semibold text-white">Terrain-Adaptive Mode</span>{form.construction_mode === 'terrain' && <Check size={15} className="text-mcb-400" />}</div>
+                <div className="mt-1 text-[11px] leading-relaxed text-ink-300">After the project is created, capture the build location, survey the ground, protect trees or structures, then fit a stepped foundation to the observed slope.</div>
+              </button>
+            </div>
+            <div>
+              <label htmlFor="nb-front-always" className="label mb-1.5 block">Front / entrance faces</label>
+              <select id="nb-front-always" className="select" value={form.front_direction} onChange={(e) => set('front_direction', e.target.value)}><option value="north">North (-Z)</option><option value="south">South (+Z)</option><option value="east">East (+X)</option><option value="west">West (-X)</option></select>
+              <div className="mt-1 text-[10px] text-ink-500">The front facade, door and entrance face this direction in Minecraft.</div>
+            </div>
+            {form.construction_mode === 'exact' && <label className="flex items-start gap-2 rounded-lg border border-ink-700 bg-ink-900/50 p-3 text-xs">
               <input type="checkbox" checked={form.use_coordinates} onChange={(e) => set('use_coordinates', e.target.checked)} className="mt-0.5" />
-              <span><strong className="block text-white">Build inside exact coordinates</strong><span className="text-ink-400">Enter two opposite Minecraft corners. The AI will treat these as the allowed build bounds.</span></span>
-            </label>
-            {form.use_coordinates && <>
+              <span><strong className="block text-white">Build inside exact coordinates</strong><span className="text-ink-400">Enter two opposite Minecraft corners. The blueprint will be placed inside these inclusive bounds with the selected front direction.</span></span>
+            </label>}
+            {form.construction_mode === 'exact' && form.use_coordinates && <>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-ink-700 p-3">
                   <div className="mb-2 text-xs font-semibold text-white">First corner — A (upper-left reference)</div>
@@ -218,11 +245,9 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
                   <div className="grid grid-cols-3 gap-2">{(['x','y','z'] as const).map((axis) => <div key={axis}><label className="label mb-1 block" htmlFor={`nb-b-${axis}`}>{axis.toUpperCase()}</label><input id={`nb-b-${axis}`} type="number" step="1" className="input px-2" placeholder={axis.toUpperCase()} value={form[`corner_b_${axis}`]} onChange={(e) => set(`corner_b_${axis}`, e.target.value)} required /></div>)}</div>
                 </div>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div><label htmlFor="nb-front" className="label mb-1.5 block">Front / entrance faces</label><select id="nb-front" className="select" value={form.front_direction} onChange={(e) => set('front_direction', e.target.value)}><option value="north">North (-Z)</option><option value="south">South (+Z)</option><option value="east">East (+X)</option><option value="west">West (-X)</option></select><div className="mt-1 text-[10px] text-ink-500">Choose the front direction together with the coordinates.</div></div>
-                <div className="rounded-lg bg-ink-900/60 p-3 text-[11px] leading-relaxed text-ink-300">All coordinates are Minecraft block coordinates. Both corners are inclusive; the app calculates the bounding dimensions from their differences. The builder must stay inside this area.</div>
-              </div>
+              <div className="rounded-lg bg-ink-900/60 p-3 text-[11px] leading-relaxed text-ink-300">All coordinates are Minecraft block coordinates. Both corners are inclusive; the app calculates the bounding dimensions from their differences and swaps width/depth for east/west fronts. The builder must stay inside this area. Negative coordinates are allowed.</div>
             </>}
+            {form.construction_mode === 'terrain' && <div className="rounded-lg border border-sky-700/40 bg-sky-950/20 p-3 text-[11px] leading-relaxed text-sky-100">Terrain-Adaptive Mode needs a survey before a blueprint can be generated. The project is created first, then you capture the build location, record terrain observations from guided inspection, evaluate footprints and generate the adapted foundation.</div>}
           </Panel>
 
           <Panel kicker="Geometry & style" title="Build parameters" icon={<Layers size={15} className="text-mcb-400" />} bodyClass="space-y-4 p-4">
@@ -315,7 +340,7 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
 
 // ------------------------------------------------------------------ Projects
 
-export function ProjectsPage({ projects, activeProjectId, onOpen, onDelete, onNew, onOpenPlanFor }: any) {
+export function ProjectsPage({ projects, activeProjectId, onOpen, onDelete, onNew, onOpenPlanFor, onOpenBlueprint }: any) {
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState('');
   const remove = async (p: any) => {
@@ -365,6 +390,7 @@ export function ProjectsPage({ projects, activeProjectId, onOpen, onDelete, onNe
                 <div className="mt-3 flex flex-wrap gap-1.5 border-t border-ink-700/60 pt-3">
                   <button className="btn btn-sm btn-primary" onClick={() => onOpen(p.id)}><Play size={12} /> Open</button>
                   {p.plan_id && <button className="btn btn-sm" onClick={() => onOpenPlanFor(p.id)}><FileText size={12} /> Review plan</button>}
+                  {(p.plan_id || p.blueprint_version) && <button className="btn btn-sm" onClick={() => onOpenBlueprint?.(p.id)}><Layers size={12} /> Blueprint</button>}
                 </div>
               </article>
             );
@@ -377,7 +403,7 @@ export function ProjectsPage({ projects, activeProjectId, onOpen, onDelete, onNe
 
 // --------------------------------------------------------------- Saved Plans
 
-export function PlansPage({ projects, onOpenPlanFor, onOpenProject }: any) {
+export function PlansPage({ projects, onOpenPlanFor, onOpenProject, onOpenBlueprint }: any) {
   const withPlans = projects.filter((p: any) => p.plan_id);
   return (
     <div className="space-y-4">
@@ -401,6 +427,7 @@ export function PlansPage({ projects, onOpenPlanFor, onOpenProject }: any) {
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <button className="btn btn-sm btn-primary" onClick={() => onOpenPlanFor(p.id)}><Pencil size={12} /> Review / Edit</button>
+                <button className="btn btn-sm" onClick={() => onOpenBlueprint?.(p.id)}><Layers size={12} /> Blueprint & Terrain</button>
                 <button className="btn btn-sm" onClick={() => onOpenProject(p.id)}>Open project</button>
               </div>
             </div>

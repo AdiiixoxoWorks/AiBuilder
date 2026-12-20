@@ -8,7 +8,8 @@ Browser (React UI, 127.0.0.1:8765)
   ▼
 FastAPI controller (backend/app/main.py)
   ├─ AuthManager        pairing, sessions, CSRF, Origin, rate limits
-  ├─ Planner            brief + references → structured Plan
+  ├─ Blueprint          deterministic voxel generator, validation, orientation transform, edits/regeneration, terrain adaptation, AI proposal validation, material checklist
+  ├─ Planner            brief + references → validated Blueprint → Plan (materials, steps)
   ├─ ChatService        chat/voice commands, safety refusals, plan revisions
   ├─ SuggestionService  optional design suggestions
   ├─ ProviderRegistry   Mock / Freebuff / Ollama / OpenAI-compatible
@@ -25,9 +26,10 @@ The frontend is a static Vite build served by the controller. In development, Vi
 1. **Project** — stored in SQLite with brief, mode, dimensions, style, palette preference, restrictions and protected structures.
 2. **References** — PNG/JPEG/WebP uploads (max 8 MB, max 6–8 per project) are validated, stored under the data folder and analyzed locally for colors/composition. External vision is used only when you select a vision provider and enable external image sharing. Freebuff never receives images.
 3. **Plan** — `planner.generate_plan` produces a validated `Plan`: design interpretation, evidence/uncertainties, dimensions, layout, entrance, structural elements, roof, palette, materials (finish + input lines), phases, steps, dependencies, tools, safety considerations, verification criteria, revisions.
-4. **Approval** — `POST /projects/{id}/plan/approve` records the approver, time and note. `Plan.approval_fingerprint()` hashes the design content while excluding progress markers, so running a job does not invalidate approval, but editing the plan, changing geometry/palette, substituting materials or revising by instruction resets it to draft.
-5. **Job start** — the engine checks: approved plan, mode match, no latched emergency stop, permissions, calibration (Creative), materials readiness (Survival), and browser presence. A job starts in `waiting_approval` for worksite confirmation.
-6. **Step execution** — for each executable step:
+4. **Blueprints & terrain** — `POST /blueprint/generate` generates and validates a voxel blueprint, persists a new version in `blueprints`, and rebuilds the plan's materials and steps from those voxels. Terrain-Adaptive Mode uses the saved survey in `terrain_surveys` and records fill/cut/protected/unknown cells. Editing, regenerating or restoring a version writes a new blueprint snapshot.
+5. **Approval** — `POST /projects/{id}/plan/approve` or `/blueprint/approve` records the approver, time and note. Approval checks that the current blueprint id and design hash match the plan (`409 blueprint_stale` otherwise) and marks the blueprint approved. Editing the blueprint/plan, regenerating, substituting materials or revising by instruction resets approval to draft.
+6. **Job start** — the engine checks: approved plan, mode match, current blueprint hash match, no blueprint validation errors, no latched emergency stop, permissions, calibration (Creative), materials readiness (Survival), and browser presence. A job starts in `waiting_approval` for worksite confirmation.
+7. **Step execution** — for each executable step:
    - validate the action again with `safety.validate_action` (mode, parameters, bounds, calibration, confidence);
    - if approval is required, create an `Approval` and wait for an explicit decision with attestation;
    - wait for Minecraft focus (up to 20 s) before sending input;
@@ -35,7 +37,7 @@ The frontend is a static Vite build served by the controller. In development, Vi
    - release all inputs;
    - capture a post-action screenshot and verify the expected change;
    - save a checkpoint; retry a failed verification at most twice with fresh approval.
-7. **Completion** — a job is `completed` only when every executable step is verified. Otherwise it ends `paused`, `stopped`, `failed` or `interrupted`.
+8. **Completion** — a job is `completed` only when every executable step is verified. Otherwise it ends `paused`, `stopped`, `failed` or `interrupted`.
 
 ## Engine state machine
 
@@ -79,15 +81,15 @@ Allowed keys: `w a s d space shift e esc 1–9`. No chat, command, function or a
 
 ## Guided aim limitation
 
-The planner compiles placements as guided steps: the human aims the crosshair at the planned spot and attests to it. The controller does not compute 3D camera angles to arbitrary targets. This is a deliberate safety and reliability choice for the first version.
+The planner compiles placements as guided steps with the exact blueprint world coordinates in each step hint: the human aims the crosshair at the planned spot and attests to it. The controller does not compute 3D camera angles to arbitrary targets. Exact-coordinate placement is therefore planned and displayed, not automatically aimed. This is a deliberate safety and reliability choice for the first version.
 
 ## Storage
 
 Data folder (default `~/Library/Application Support/MinecraftBuilderAI`, mode `0700`):
 
-- `mcb.sqlite3` — projects, plans, jobs, approvals, checkpoints, suggestions, chat messages, logs, settings, sessions (hashed tokens only), screenshots metadata.
+   - `mcb.sqlite3` — projects, plans, versioned blueprints (`blueprints`), terrain surveys (`terrain_surveys`), jobs, approvals, checkpoints, suggestions, chat messages, logs, settings, sessions (hashed tokens only), screenshots metadata.
 - `projects/<project_id>/` — uploaded reference images.
 - `screenshots/<project_id>/` — captured screenshots (pruned by retention setting, default 80).
 - `pairing_code.txt` — current one-time pairing code (mode `0600`).
 
-API keys are never stored in SQLite; they live in the macOS Keychain (service `MinecraftBuilderAI`) or environment variables (`FREEBUFF_API_KEY`, `MCB_OPENAI_API_KEY`).
+API keys are never stored in SQLite; they live in the macOS Keychain (service `MinecraftBuilderAI`) or environment variables (`NVIDIA_API_KEY`, `FREEBUFF_API_KEY`, `MCB_OPENAI_API_KEY`).

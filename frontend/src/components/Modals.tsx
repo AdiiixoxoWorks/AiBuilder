@@ -213,7 +213,7 @@ export function PlanReviewModal({ open, detail, busy, setBusy, onClose, onRefres
 
           {plan.materials?.length > 0 && (
             <div>
-              <div className="label mb-1.5">Estimated materials ({plan.materials.filter((m: any) => m.role === 'finish').length} finish · {plan.materials.filter((m: any) => m.role !== 'finish').length} inputs)</div>
+              <div className="label mb-1.5">Exact materials from blueprint ({plan.materials.filter((m: any) => m.role === 'finish').length} finish · {plan.materials.filter((m: any) => m.role !== 'finish').length} inputs)</div>
               <div className="max-h-64 overflow-auto rounded-lg border border-ink-700">
                 <table className="w-full min-w-[720px] border-collapse">
                   <thead className="sticky top-0 bg-ink-900/95"><tr><Th>Material</Th><Th>Role</Th><Th className="text-right">Required estimate</Th><Th>Substitutes</Th><Th>Intended use</Th></tr></thead>
@@ -230,7 +230,7 @@ export function PlanReviewModal({ open, detail, busy, setBusy, onClose, onRefres
                   </tbody>
                 </table>
               </div>
-              <div className="mt-1 text-[10px] text-ink-500">All quantities are estimates from footprint, height, style and palette. They are not measurements of an existing world. Survival counts are tracked in the Materials console.</div>
+              <div className="mt-1 text-[10px] text-ink-500">Finish quantities are exact voxel counts from the current validated blueprint; input lines are support materials. Optional reserves are listed separately. Survival counts are tracked in the Materials console.</div>
             </div>
           )}
 

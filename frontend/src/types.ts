@@ -19,6 +19,8 @@ export interface ProjectSummary {
   steps_completed: number;
   materials_ready: boolean;
   latest_job: any | null;
+  blueprint_version?: number | null;
+  construction_mode?: string | null;
 }
 
 export interface ProjectDetail {
@@ -38,6 +40,9 @@ export interface ProjectDetail {
   latest_inventory_observation: any | null;
   recovery: any | null;
   can_start: { allowed: boolean; reasons: string[] };
+  blueprint?: any | null;
+  blueprints?: any[];
+  terrain?: any | null;
 }
 
 export interface ControllerStatus {

@@ -9,6 +9,7 @@ import math
 import re
 from typing import Any
 
+from . import blueprint as blueprints
 from .imaging import analyze_image, is_saturated, prepare_for_model
 from .materials import (
     CATALOG,
@@ -49,6 +50,7 @@ VARIANT_ANCHORS: dict[str, list[tuple[str, str]]] = {
         ("dark_oak_stairs", "roof"),
         ("red_concrete", "accent"),
         ("glass", "window"),
+        ("dark_oak_door", "door"),
         ("lantern", "lighting"),
         ("dark_oak_slab", "trim"),
     ],
@@ -59,6 +61,7 @@ VARIANT_ANCHORS: dict[str, list[tuple[str, str]]] = {
         ("dark_oak_stairs", "roof"),
         ("red_concrete", "accent"),
         ("glass", "window"),
+        ("dark_oak_door", "door"),
         ("lantern", "lighting"),
     ],
     "cabin": [
@@ -67,6 +70,7 @@ VARIANT_ANCHORS: dict[str, list[tuple[str, str]]] = {
         ("oak_log", "framing"),
         ("dark_oak_stairs", "roof"),
         ("glass", "window"),
+        ("dark_oak_door", "door"),
         ("torch", "lighting"),
         ("dark_oak_planks", "trim"),
     ],
@@ -77,6 +81,7 @@ VARIANT_ANCHORS: dict[str, list[tuple[str, str]]] = {
         ("quartz_block", "roof"),
         ("red_concrete", "accent"),
         ("glass", "window"),
+        ("dark_oak_door", "door"),
         ("lantern", "lighting"),
     ],
     "house": [
@@ -85,6 +90,7 @@ VARIANT_ANCHORS: dict[str, list[tuple[str, str]]] = {
         ("dark_oak_log", "framing"),
         ("dark_oak_stairs", "roof"),
         ("glass", "window"),
+        ("dark_oak_door", "door"),
         ("lantern", "lighting"),
     ],
 }
@@ -915,6 +921,318 @@ def _build_steps(phases: list[Phase], palette: list[PaletteEntry], counts: dict[
     return steps
 
 
+MAX_PLAN_STEPS = 3000
+BLUEPRINT_CHUNK = 12
+ROLE_ORDER = {
+    "foundation": 0, "support": 1, "framing": 2, "wall": 3, "door": 4, "window": 5,
+    "roof": 6, "stair": 7, "trim": 8, "accent": 9, "lighting": 10, "decoration": 11,
+}
+
+
+def _phase_defs_for(mode: Mode, dims: Dimensions, construction_mode: str = "exact") -> list[Phase]:
+    phases = _phase_defs(mode, dims)
+    if construction_mode != "terrain":
+        return phases
+    terrain_phase = Phase(
+        id="phase_terrain",
+        title="Terrain preparation & foundation fit",
+        description=(
+            "Confirm the surveyed terrain and protected areas before site work. Foundation fill blocks are placed in the "
+            "foundation phase; any recorded excavation needs its own explicit approval. If the real terrain differs from the "
+            "survey, the job pauses before destructive changes."
+        ),
+        order=0,
+        kind="preparation",
+        dependencies=["phase_site"],
+    )
+    inserted: list[Phase] = []
+    for p in sorted(phases, key=lambda p: p.order):
+        if p.id == "phase_foundation":
+            inserted.append(terrain_phase)
+        inserted.append(p)
+    for index, p in enumerate(inserted):
+        p.order = index
+        if p.id == "phase_foundation":
+            p.dependencies = ["phase_terrain"]
+    return inserted
+
+
+def _palette_for_blueprint(bp: dict[str, Any], existing: list[PaletteEntry] | None = None) -> list[PaletteEntry]:
+    used_roles: dict[str, str] = {}
+    for b in bp.get("blocks", []):
+        used_roles.setdefault(b["material_id"], b.get("role", "wall"))
+    entries: list[PaletteEntry] = []
+    seen: set[str] = set()
+    for e in existing or []:
+        mid = e.minecraft_id.replace("minecraft:", "")
+        if mid in CATALOG and mid in used_roles and mid not in seen:
+            role = used_roles[mid]
+            role = {"walls": "walls", "wall": "walls", "stairs": "roof", "stair": "roof", "support": "foundation"}.get(role, role)
+            entries.append(
+                PaletteEntry(
+                    material=CATALOG[mid].name, minecraft_id=CATALOG[mid].minecraft_id, role=role,
+                    creative_slot=1, survival_slot=1, notes=e.notes,
+                )
+            )
+            seen.add(mid)
+    for mid, role in sorted(used_roles.items(), key=lambda kv: (ROLE_ORDER.get(kv[1], 12), kv[0])):
+        if mid in seen or mid not in CATALOG or len(entries) >= MAX_PALETTE:
+            continue
+        palette_role = {"walls": "walls", "wall": "walls", "stairs": "roof", "stair": "roof", "support": "foundation"}.get(role, role)
+        entries.append(
+            PaletteEntry(
+                material=CATALOG[mid].name, minecraft_id=CATALOG[mid].minecraft_id, role=palette_role,
+                creative_slot=1, survival_slot=1, notes="Taken from the validated voxel blueprint.",
+            )
+        )
+        seen.add(mid)
+    for index, entry in enumerate(entries, start=1):
+        entry.creative_slot = index
+        entry.survival_slot = index
+    return entries
+
+
+def _materials_from_blueprint(bp: dict[str, Any], mode: Mode) -> list[MaterialRequirement]:
+    role_of_material: dict[str, str] = {}
+    for b in bp.get("blocks", []):
+        role_of_material.setdefault(b["material_id"], b.get("role", "wall"))
+    usage: dict[str, dict[str, Any]] = {}
+    for item in bp.get("material_totals", []):
+        mid = item["material_id"]
+        count = int(item["count"])
+        role = role_of_material.get(mid, "wall")
+        phase_id = blueprints.ROLE_PHASE.get(role, "phase_structure")
+        usage[mid] = {
+            "quantity": count,
+            "phase_id": phase_id,
+            "intended_use": f"{count} × {display_name(mid)} for {ROLE_LABEL.get(role, role)} in blueprint v{bp.get('version', 1)}",
+            "source": "blueprint",
+            "reserve": 0,
+        }
+    return build_materials(usage, mode, phase_order=PHASE_ORDER)
+
+
+def _blueprint_phase_for(phase_id: str) -> str:
+    return phase_id if phase_id in PHASE_ORDER else "phase_structure"
+
+
+def _build_steps_from_blueprint(
+    phases: list[Phase], palette: list[PaletteEntry], bp: dict[str, Any], mode: Mode, dims: Dimensions
+) -> list[PlanStep]:
+    """Compile validated voxels into dependency-ordered guided placement steps."""
+    steps: list[PlanStep] = []
+    version = bp.get("version", 1)
+    orientation = bp.get("orientation", "south")
+
+    def add(phase_id: str, title: str, description: str, action: ActionProposal | None = None, *, repeat: int = 1,
+            guided: bool = False, target_hint: str = "", requires_approval: bool = False,
+            approval_reason: str = "", verification: list[str] | None = None) -> PlanStep:
+        step = PlanStep(
+            id=new_id("step"), phase_id=phase_id,
+            order=len([s for s in steps if s.phase_id == phase_id]),
+            title=title[:160], description=description[:1000], action=action, repeat=repeat,
+            guided_aim=guided, target_hint=target_hint[:1000], requires_approval=requires_approval,
+            approval_reason=approval_reason[:400], verification_criteria=verification or [],
+        )
+        steps.append(step)
+        return step
+
+    # Phase: site check (no input).
+    add(
+        "phase_site", "Capture baseline screenshot",
+        "Capture the current Minecraft view and compare it with the approved worksite and blueprint footprint. This step sends no game input.",
+        ActionProposal(
+            action_id=new_id("act"), action_type="observe", parameters={},
+            preconditions=["minecraft_window_focused"],
+            expected_result="A fresh baseline screenshot is stored with the checkpoint.",
+            verification_required=False, risk_level="low", requires_approval=False, confidence=0.95,
+            description="Capture a screenshot and record visible state. Unknown values stay Unknown.",
+            expected_outcome="Baseline screenshot saved.", scope="one screenshot",
+        ),
+        verification=["Baseline screenshot exists and is stored with the checkpoint."],
+    )
+
+    # Phase: terrain preparation (recorded excavation only; needs its own approval).
+    changes = bp.get("terrain_changes") or {}
+    excavate = list(changes.get("excavate") or [])
+    if bp.get("construction_mode") == "terrain" and excavate:
+        for cell in excavate[:40]:
+            target = f"World X={cell['x']}, Z={cell['z']}: approved excavation from Y={cell['from_y']} to Y={cell['to_y']} ({cell['count']} block(s))"
+            add(
+                "phase_terrain", f"Approved excavation at X={cell['x']}, Z={cell['z']}",
+                target + ". Aim at each block to remove and approve it separately. Excavation never runs without explicit approval.",
+                ActionProposal(
+                    action_id=new_id("act"), action_type="remove_at_crosshair",
+                    parameters={"hold_ms": 900, "removal_kind": "existing"},
+                    preconditions=["minecraft_window_focused", "aim_confirmed", "block_is_in_approved_excavation_list"],
+                    expected_result=f"The approved terrain block at X={cell['x']}, Z={cell['z']} is removed.",
+                    verification_required=True, risk_level="high", requires_approval=True, confidence=0.8,
+                    description=f"Remove one approved terrain block at X={cell['x']}, Y={cell['from_y']}..{cell['to_y']}, Z={cell['z']}.",
+                    reason="Approved terrain excavation for the terrain-adaptive plan.",
+                    expected_outcome="One terrain block is removed at the approved cell.",
+                    reversibility="Terrain removal is not automatically reversible.", changes_design=True,
+                    target_hint=target, location_hint=f"Approved excavation cell X={cell['x']}, Z={cell['z']}",
+                    scope="one approved excavation block",
+                ),
+                repeat=min(int(cell.get("count", 1)), 4), guided=True, target_hint=target,
+                requires_approval=True, approval_reason="Terrain excavation removes existing blocks and needs explicit approval.",
+                verification=["Screenshot shows the targeted terrain block changed.", "Only cells in the approved excavation list may be removed."],
+            )
+        extra = len(excavate) - 40
+        if extra > 0:
+            bp.setdefault("warnings", []).append(
+                f"{extra} further excavation column(s) are recorded in the blueprint but were not compiled into guided steps. Excavate them manually only after approval."
+            )
+
+    # Placement steps ordered by construction phase, layer, then material.
+    slot_by_material: dict[str, int] = {}
+    for entry in palette:
+        mid = entry.minecraft_id.replace("minecraft:", "")
+        slot = entry.creative_slot if mode == "creative" else entry.survival_slot
+        slot_by_material.setdefault(mid, slot)
+    selected: str | None = None
+
+    def material_slot(material: str) -> int:
+        if material in slot_by_material:
+            return slot_by_material[material]
+        slot = (len(slot_by_material) % MAX_PALETTE) + 1
+        slot_by_material[material] = slot
+        return slot
+
+    def select_material(material: str, phase_id: str) -> None:
+        nonlocal selected
+        if selected == material or material not in CATALOG:
+            return
+        slot = material_slot(material)
+        entry_name = CATALOG[material].name
+        add(
+            phase_id, f"Select {entry_name} in hotbar slot {slot}",
+            (
+                f"Use the Creative inventory to put {entry_name} in hotbar slot {slot}."
+                if mode == "creative"
+                else f"Put {entry_name} in hotbar slot {slot} before starting; this step presses {slot}."
+            ),
+            _select_action(material, slot, mode),
+            verification=[f"Hotbar slot {slot} changes to the planned item or is attested in the next placement approval."],
+        )
+        selected = material
+
+    blocks = list(bp.get("blocks", []))
+    phase_ids = ["phase_foundation", "phase_structure", "phase_roof", "phase_details"]
+    for phase_id in phase_ids:
+        phase_blocks = [b for b in blocks if _blueprint_phase_for(b.get("phase", "phase_structure")) == phase_id]
+        if not phase_blocks:
+            continue
+        phase_blocks.sort(key=lambda b: (int(b["y"]), ROLE_ORDER.get(b.get("role", "wall"), 12), b["material_id"], int(b["z"]), int(b["x"])))
+        # Reset the selection cache at each phase boundary so hotbar state is explicit.
+        selected = None
+        index = 0
+        while index < len(phase_blocks):
+            first = phase_blocks[index]
+            y = int(first["y"])
+            material = first["material_id"]
+            role = first.get("role", "wall")
+            chunk: list[dict[str, Any]] = []
+            while (
+                index < len(phase_blocks) and len(chunk) < BLUEPRINT_CHUNK
+                and int(phase_blocks[index]["y"]) == y
+                and phase_blocks[index]["material_id"] == material
+            ):
+                chunk.append(phase_blocks[index])
+                index += 1
+            select_material(material, phase_id)
+            slot = material_slot(material)
+            name = display_name(material)
+            coords_text = "; ".join(
+                f"X={b['world']['x']}, Y={b['world']['y']}, Z={b['world']['z']}" for b in chunk
+            )
+            world_y = chunk[0]["world"]["y"]
+            if len(chunk) == 1:
+                target = f"World X={chunk[0]['world']['x']}, Y={world_y}, Z={chunk[0]['world']['z']} — place {name} ({role}, layer y={y}, blueprint v{version})"
+                title = f"Place {name} at X={chunk[0]['world']['x']}, Y={world_y}, Z={chunk[0]['world']['z']}"
+            else:
+                target = f"Blueprint v{version} layer y={y} {role}: place {len(chunk)} × {name} at world targets: {coords_text}"
+                title = f"Place {name} — layer Y={y} ({len(chunk)} blocks)"
+            desc = (
+                f"Guided placement: {len(chunk)} separate placement(s) of {name} for the approved blueprint v{version} "
+                f"(layer y={y}, role {role}, front {orientation}). Aim at the next listed world target and approve it. "
+                "The controller right-clicks once, releases input, captures a screenshot and checks for a visible change before continuing."
+            )
+            add(
+                phase_id, title, desc,
+                _placement_action(material, slot, target, role, mode),
+                repeat=len(chunk), guided=True, target_hint=target, requires_approval=True,
+                approval_reason=f"Guided aim and placement of {name} at approved blueprint coordinates.",
+                verification=[
+                    "Aim at the listed world coordinate before approving.",
+                    "Releases the right mouse button after every single placement.",
+                    "New screenshot shows a visible change near the crosshair.",
+                    "No existing block is removed to correct a placement without separate approval.",
+                ],
+            )
+        if phase_id == "phase_foundation":
+            add(
+                phase_id, "Verify foundation and floor layer",
+                "Capture a screenshot and confirm the complete blueprint layer y=0 (foundation, terrain fill and flooring) is in place before any wall placement.",
+                ActionProposal(
+                    action_id=new_id("act"), action_type="observe", parameters={},
+                    preconditions=["minecraft_window_focused"],
+                    expected_result="A fresh screenshot shows the foundation/floor layer for manual verification.",
+                    verification_required=False, risk_level="low", requires_approval=False, confidence=0.9,
+                    description="Capture a screenshot of the foundation and floor layer.",
+                    expected_outcome="Foundation verification screenshot saved.", scope="one screenshot",
+                ),
+                verification=["Screenshot of the completed foundation/floor layer exists before walls start."],
+            )
+
+    # Inspection steps from multiple viewpoints.
+    def look_step(title: str, dx: int, dy: int = 0) -> None:
+        add(
+            "phase_inspect", title,
+            f"Turn the view with a bounded mouse movement (dx={dx}, dy={dy}) and confirm the game stays focused.",
+            ActionProposal(
+                action_id=new_id("act"), action_type="look", parameters={"dx": dx, "dy": dy},
+                preconditions=["minecraft_window_focused"],
+                expected_result="The in-game view rotates slightly for inspection.",
+                verification_required=False, risk_level="low", requires_approval=False, confidence=0.9,
+                description=f"Move the mouse relative by ({dx}, {dy}) inside the game window.",
+                expected_outcome="A new viewing angle for inspection.", reversibility="reversible by turning back",
+                scope="bounded look movement",
+            ),
+            verification=["Controller confirms the bounded mouse movement was sent with no keys or buttons held."],
+        )
+
+    def observe_step(title: str) -> None:
+        add(
+            "phase_inspect", title,
+            "Capture a screenshot from this angle and store it as inspection evidence. Unknown state stays Unknown.",
+            ActionProposal(
+                action_id=new_id("act"), action_type="observe", parameters={},
+                preconditions=["minecraft_window_focused"], expected_result="An inspection screenshot is stored.",
+                verification_required=False, risk_level="low", requires_approval=False, confidence=0.95,
+                description="Capture screenshot.", expected_outcome="Inspection screenshot saved.", scope="one screenshot",
+            ),
+            verification=["Inspection screenshot exists."],
+        )
+
+    observe_step("Inspect front view")
+    look_step("Turn left for side view", -150, 0)
+    observe_step("Inspect left-side view")
+    look_step("Turn back to center", 150, 0)
+    observe_step("Inspect right-side view")
+    look_step("Turn right for the other side", 150, 0)
+
+    # Ensure phase_terrain and phase_site exist in the step list when terrain mode is active.
+    _ = dims
+    executable = [s for s in steps if s.action is not None]
+    if len(executable) > MAX_PLAN_STEPS:
+        raise ValueError(
+            f"Blueprint is too large for a guided step plan ({len(executable)} executable steps, limit {MAX_PLAN_STEPS}). "
+            "Reduce the footprint or height."
+        )
+    return steps
+
+
 def _compile(
     *,
     phases: list[Phase],
@@ -923,41 +1241,125 @@ def _compile(
     mode: Mode,
     complexity: str,
     variant: str,
-) -> tuple[list[PlanStep], list[MaterialRequirement], dict[str, int], list[str]]:
-    counts = _role_counts(palette, dims, complexity, mode, variant)
-    usage = _usage_from_palette(palette, counts, dims, mode)
-    materials = build_materials(usage, mode, phase_order=PHASE_ORDER)
-    steps = _build_steps(phases, palette, counts, dims, mode)
+    orientation: str = "south",
+    origin: dict[str, int] | None = None,
+    bounds: dict[str, Any] | None = None,
+    construction_mode: str = "exact",
+    terrain: dict[str, Any] | None = None,
+    style_options: dict[str, Any] | None = None,
+    blueprint_out: dict[str, Any] | None = None,
+    uncertainties: list[str] | None = None,
+    provider_used: str = "deterministic",
+    blueprint_version: int = 1,
+    blocks_override: list[dict[str, Any]] | None = None,
+) -> tuple[list[PlanStep], list[MaterialRequirement], dict[str, int], list[str], dict[str, Any]]:
+    """Build the validated voxel blueprint first, then derive materials and steps from it."""
+    origin = origin or {"x": 0, "y": 0, "z": 0}
+    dims_dict = {"width": int(dims.width), "height": int(dims.height), "depth": int(dims.depth)}
+    options = {"detail": complexity}
+    if variant == "modern" and not (style_options or {}).get("roof_style"):
+        options["roof_style"] = "flat"
+    options.update(style_options or {})
+    bp = blueprints.generate_blueprint(
+        dimensions=dims_dict,
+        palette=palette,
+        origin=origin,
+        orientation=orientation,
+        bounds=bounds,
+        variant=variant,
+        construction_mode=construction_mode if construction_mode in ("exact", "terrain") else "exact",
+        style_options=options,
+        uncertainties=uncertainties,
+        provider_used=provider_used,
+        version=blueprint_version,
+        blocks_override=blocks_override,
+    )
+    if construction_mode == "terrain" and terrain:
+        bp = blueprints.adapt_blueprint_to_terrain(bp, survey=terrain, version=blueprint_version)
+    final_phases = _phase_defs_for(mode, dims, construction_mode)
+    # Keep caller dependency tweaks for phases that already exist.
+    existing_by_id = {p.id: p for p in phases}
+    for p in final_phases:
+        if p.id in existing_by_id and existing_by_id[p.id].dependencies:
+            p.dependencies = existing_by_id[p.id].dependencies
+        if construction_mode == "terrain" and p.id == "phase_foundation":
+            p.dependencies = ["phase_terrain"]
+    plan_palette = _palette_for_blueprint(bp, palette)
+    steps = _build_steps_from_blueprint(final_phases, plan_palette, bp, mode, dims)
+    materials = _materials_from_blueprint(bp, mode)
+    counts = {m["material_id"]: int(m["count"]) for m in bp["material_totals"]}
     notes = [
-        "Material quantities are planning estimates from footprint, height, style and palette, not exact voxel counts. Show every material and its total before construction; add a small reserve and verify actual placement needs as you build.",
-        "Each guided placement step is one block. The batch repeat count means separate approvals, not repeated clicks at one aim point.",
+        f"Material quantities are exact block counts from validated blueprint v{bp.get('version', 1)} ({bp['block_count']} blocks). Optional reserve recommendations are shown separately in the blueprint checklist.",
+        "Each guided placement step lists exact world coordinates from the blueprint; the repeat count means separate approvals, not repeated clicks at one aim point.",
     ]
-    return steps, materials, counts, notes
+    for warning in bp.get("warnings", []):
+        if warning not in notes:
+            notes.append(warning)
+    if blueprint_out is not None:
+        blueprint_out.clear()
+        blueprint_out.update(bp)
+    return steps, materials, counts, notes, bp
 
 
 # ---- plan generation -------------------------------------------------------
 
 
-def generate_plan(project: dict[str, Any], images: list[dict[str, Any]], provider_registry=None, *, log=None) -> Plan:
+def generate_plan(
+    project: dict[str, Any],
+    images: list[dict[str, Any]],
+    provider_registry=None,
+    *,
+    log=None,
+    orientation: str = "south",
+    construction_mode: str = "exact",
+    origin: dict[str, int] | None = None,
+    bounds: dict[str, Any] | None = None,
+    dimensions: dict[str, int] | None = None,
+    variant_override: str | None = None,
+    palette_override: list[Any] | None = None,
+    style_options: dict[str, Any] | None = None,
+    terrain: dict[str, Any] | None = None,
+    uncertainties_extra: list[str] | None = None,
+    provider_used: str | None = None,
+    blueprint_out: dict[str, Any] | None = None,
+    blueprint_version: int = 1,
+    blocks_override: list[dict[str, Any]] | None = None,
+) -> Plan:
     mode: Mode = project.get("mode", "creative")  # type: ignore[assignment]
     prompt = (project.get("description") or "").strip()
     style = (project.get("style") or "").strip()
-    variant = detect_variant(" ".join([prompt, style]))
-    dims = Dimensions(width=int(project["footprint_w"]), depth=int(project["footprint_d"]), height=int(project["height"]))
+    variant = variant_override or detect_variant(" ".join([prompt, style]))
+    if variant not in VARIANT_ANCHORS:
+        variant = detect_variant(variant)
+    if dimensions:
+        dims = Dimensions(width=int(dimensions["width"]), depth=int(dimensions["depth"]), height=int(dimensions["height"]))
+    else:
+        dims = Dimensions(width=int(project["footprint_w"]), depth=int(project["footprint_d"]), height=int(project["height"]))
     complexity = project.get("complexity", "balanced")
     refs = _analyze_references(project, images, provider_registry, log=log)
-    explicit = parse_preferred_palette(project.get("palette_pref", ""))
-    chosen = _compose_palette(variant, explicit, refs["color_candidates"], [])
+    if palette_override:
+        explicit_ids = [str(x.get("material_id") if isinstance(x, dict) else x).replace("minecraft:", "") for x in palette_override]
+        chosen = _compose_palette(variant, [m for m in explicit_ids if m in CATALOG], refs["color_candidates"], [])
+    else:
+        explicit = parse_preferred_palette(project.get("palette_pref", ""))
+        chosen = _compose_palette(variant, explicit, refs["color_candidates"], [])
     palette = _make_palette(chosen, mode)
-    phases = _phase_defs(mode, dims)
-    steps, materials, _counts, extra_notes = _compile(
-        phases=phases, palette=palette, dims=dims, mode=mode, complexity=complexity, variant=variant
+    phases = _phase_defs_for(mode, dims, construction_mode)
+    steps, materials, _counts, extra_notes, bp = _compile(
+        phases=phases, palette=palette, dims=dims, mode=mode, complexity=complexity, variant=variant,
+        orientation=orientation, origin=origin, bounds=bounds, construction_mode=construction_mode,
+        terrain=terrain, style_options=style_options, blueprint_out=blueprint_out,
+        uncertainties=list(uncertainties_extra or []),
+        provider_used=provider_used or "deterministic",
+        blueprint_version=blueprint_version,
+        blocks_override=blocks_override,
     )
+    dims = Dimensions(width=bp["dimensions"]["width"], depth=bp["dimensions"]["depth"], height=bp["dimensions"]["height"])
     uncertainties = list(refs["uncertainties"]) + extra_notes
     uncertainties.extend(
         [
-            "Roof shape, interior layout and exact block counts are inferred from the prompt and options; they are not measurements of the reference.",
-            "The compiled steps use guided aim for every placement. This version does not auto-aim the camera at arbitrary 3D targets.",
+            f"Block counts come from the validated voxel blueprint v{bp['version']} ({bp['block_count']} blocks). The geometry is a deterministic interpretation of the prompt, dimensions, palette and style; it is not a measurement of the reference image.",
+            "The compiled steps list exact blueprint world coordinates, but use guided aim: you aim the crosshair at each listed target and approve every placement. The controller does not auto-aim the camera.",
             "Garden, bridge, courtyard, storage interiors and other exterior dependencies are recorded as scope notes, not fully compiled geometry, unless their blocks are in the palette and appear as steps.",
             "Mobs, darkness, weather, falling, lava and other live hazards are not visible to the planner. The controller pauses when it cannot verify a safe state.",
         ]
@@ -1094,10 +1496,28 @@ def generate_plan(project: dict[str, Any], images: list[dict[str, Any]], provide
         revisions=[],
         gathering_plan=[],
         materials_ready=False,
-        provider_used=refs["provider_label"],
+        provider_used=provider_used or refs["provider_label"],
+        construction_mode=construction_mode,
+        orientation=bp["orientation"],
+        origin=bp["origin"],
+        bounds=bp.get("bounds"),
+        variant=variant,
+        blueprint_id=bp["blueprint_id"],
+        blueprint_version=bp["version"],
+        blueprint_hash=bp["design_hash"],
+        blueprint_meta={
+            "style_options": dict(style_options or {}),
+            "terrain": terrain,
+            "provider_used": provider_used or refs["provider_label"],
+            "bounds_locked": bool(bounds is not None and construction_mode == "exact"),
+        },
         created_at=now,
         updated_at=now,
     )
+    if blueprint_out is not None:
+        bp["source_plan_id"] = plan.id
+        blueprint_out.clear()
+        blueprint_out.update(bp)
     refresh_gathering_plan(plan)
     return plan
 
@@ -1181,7 +1601,24 @@ def _add_palette_role(palette: list[PaletteEntry], material_id: str, role: str) 
     return True, f"Added {CATALOG[material_id].name} as {role}."
 
 
-def revise_plan(plan: Plan, instruction: str, *, provider_label: str | None = None) -> Plan:
+def _set_plan_blueprint_fields(plan: Plan, bp: dict[str, Any]) -> None:
+    plan.blueprint_id = bp["blueprint_id"]
+    plan.blueprint_version = bp.get("version", 1)
+    plan.blueprint_hash = bp.get("design_hash")
+    plan.dimensions = Dimensions(
+        width=bp["dimensions"]["width"],
+        depth=bp["dimensions"]["depth"],
+        height=bp["dimensions"]["height"],
+    )
+    plan.orientation = bp.get("orientation", plan.orientation)
+    plan.origin = bp.get("origin", plan.origin)
+    plan.bounds = bp.get("bounds")
+    plan.construction_mode = bp.get("construction_mode", plan.construction_mode)
+    plan.variant = bp.get("variant", plan.variant)
+    plan.palette = _palette_for_blueprint(bp, plan.palette)
+
+
+def revise_plan(plan: Plan, instruction: str, *, provider_label: str | None = None, blueprint_out: dict[str, Any] | None = None, blueprint_version: int = 1) -> Plan:
     """Apply deterministic, reviewable revisions. Resets approval and step progress."""
     revised = plan.model_copy(deep=True)
     text = instruction.lower()
@@ -1261,18 +1698,31 @@ def revise_plan(plan: Plan, instruction: str, *, provider_label: str | None = No
         e.survival_slot = i
     palette = ordered[:MAX_PALETTE]
     revised.palette = palette
-    phases = _phase_defs(mode, dims)
+    phases = _phase_defs_for(mode, dims, revised.construction_mode)
     phases_by_id = {p.id: p for p in revised.phases}
     for p in phases:
-        if p.id in phases_by_id:
+        if p.id in phases_by_id and p.id != "phase_foundation":
             p.dependencies = phases_by_id[p.id].dependencies
     revised.phases = phases
-    steps, materials, _counts, _notes = _compile(
-        phases=phases, palette=palette, dims=dims, mode=mode, complexity="balanced", variant=variant
+    terrain = (revised.blueprint_meta or {}).get("terrain") if revised.construction_mode == "terrain" else None
+    bp: dict[str, Any] = {}
+    locked_bounds = revised.bounds if (revised.blueprint_meta or {}).get("bounds_locked") else None
+    steps, materials, _counts, _notes, bp = _compile(
+        phases=phases, palette=palette, dims=dims, mode=mode, complexity="balanced", variant=variant,
+        orientation=revised.orientation, origin=revised.origin, bounds=locked_bounds,
+        construction_mode=revised.construction_mode, terrain=terrain,
+        style_options=(revised.blueprint_meta or {}).get("style_options"),
+        blueprint_out=bp, provider_used=provider_label or revised.provider_used,
+        blueprint_version=blueprint_version,
     )
+    _set_plan_blueprint_fields(revised, bp)
     revised.steps = steps
     revised.materials = materials
     revised.materials_ready = False
+    if blueprint_out is not None:
+        bp["source_plan_id"] = revised.id
+        blueprint_out.clear()
+        blueprint_out.update(bp)
     # Update summary text.
     new_interpretation = revised.design_interpretation + " Revision: " + " ".join(summaries)
     revised.design_interpretation = new_interpretation[-4000:]
@@ -1302,7 +1752,7 @@ def revise_plan(plan: Plan, instruction: str, *, provider_label: str | None = No
     return revised
 
 
-def patch_plan_fields(plan: Plan, patch: dict[str, Any]) -> Plan:
+def patch_plan_fields(plan: Plan, patch: dict[str, Any], *, blueprint_out: dict[str, Any] | None = None, blueprint_version: int = 1) -> Plan:
     """Manual edits that require re-approval. Text fields are safe; geometry edits rebuild the plan."""
     revised = plan.model_copy(deep=True)
     changed_geometry = False
@@ -1345,10 +1795,23 @@ def patch_plan_fields(plan: Plan, patch: dict[str, Any]) -> Plan:
         revised.uncertainties.append(f"User note: {patch['notes'][:600]}")
     if changed_geometry:
         variant = detect_variant(revised.prompt + " " + revised.title + " " + " ".join(e.material for e in revised.palette))
-        phases = _phase_defs(revised.mode, dims)
-        steps, materials, _counts, _notes = _compile(
-            phases=phases, palette=revised.palette, dims=dims, mode=revised.mode, complexity="balanced", variant=variant
+        phases = _phase_defs_for(revised.mode, dims, revised.construction_mode)
+        terrain = (revised.blueprint_meta or {}).get("terrain") if revised.construction_mode == "terrain" else None
+        bp: dict[str, Any] = {}
+        locked_bounds = revised.bounds if (revised.blueprint_meta or {}).get("bounds_locked") else None
+        steps, materials, _counts, _notes, bp = _compile(
+            phases=phases, palette=revised.palette, dims=dims, mode=revised.mode, complexity="balanced", variant=variant,
+            orientation=revised.orientation, origin=revised.origin, bounds=locked_bounds,
+            construction_mode=revised.construction_mode, terrain=terrain,
+            style_options=(revised.blueprint_meta or {}).get("style_options"), blueprint_out=bp,
+            provider_used=revised.provider_used,
+            blueprint_version=blueprint_version,
         )
+        _set_plan_blueprint_fields(revised, bp)
+        if blueprint_out is not None:
+            bp["source_plan_id"] = revised.id
+            blueprint_out.clear()
+            blueprint_out.update(bp)
         revised.phases = phases
         revised.steps = steps
         revised.materials = materials
@@ -1368,6 +1831,52 @@ def patch_plan_fields(plan: Plan, patch: dict[str, Any]) -> Plan:
     )
     revised.version += 1
     unapprove_plan(revised)
+    refresh_gathering_plan(revised)
+    return revised
+
+
+def apply_blueprint_to_plan(plan: Plan, bp: dict[str, Any], *, source: str = "blueprint edit", summary: str = "") -> Plan:
+    """Rebuild a plan's steps, materials and palette from a validated blueprint snapshot."""
+    revised = plan.model_copy(deep=True)
+    mode = revised.mode
+    _set_plan_blueprint_fields(revised, bp)
+    dims = revised.dimensions
+    phases = _phase_defs_for(mode, dims, bp.get("construction_mode", "exact"))
+    phases_by_id = {p.id: p for p in revised.phases}
+    for p in phases:
+        if p.id in phases_by_id and p.id != "phase_foundation":
+            p.dependencies = phases_by_id[p.id].dependencies
+    revised.phases = phases
+    revised.steps = _build_steps_from_blueprint(phases, revised.palette, bp, mode, dims)
+    revised.materials = _materials_from_blueprint(bp, mode)
+    revised.materials_ready = False
+    revised.layout = (
+        f"Validated blueprint v{bp.get('version', 1)}: {dims.width}×{dims.height}×{dims.depth} blocks "
+        f"({bp.get('block_count', 0)} blocks), front facing {bp.get('orientation', 'south')}. "
+        f"Approved construction order: foundation/flooring, walls, roof, then details."
+    )
+    revised.structural_elements = [f"{ROLE_LABEL.get(e.role, e.role).capitalize()}: {e.material}" for e in revised.palette]
+    revised.uncertainties = list(bp.get("uncertainties") or [])
+    for warning in bp.get("warnings") or []:
+        if warning not in revised.uncertainties:
+            revised.uncertainties.append(warning)
+    revised.revisions.append(
+        PlanRevision(
+            id=new_id("rev"),
+            source=source,
+            instruction=summary or f"Blueprint v{bp.get('version', 1)}",
+            summary=(summary or "Plan rebuilt from the updated validated blueprint.") + " Approval was reset; review and approve again.",
+            created_at=now_iso(),
+        )
+    )
+    revised.blueprint_meta = {
+        **(revised.blueprint_meta or {}),
+        "style_options": dict((bp.get("generation") or {}).get("style_options") or {}),
+        "terrain": (bp.get("generation") or {}).get("terrain"),
+    }
+    revised.version += 1
+    unapprove_plan(revised)
+    revised.updated_at = now_iso()
     refresh_gathering_plan(revised)
     return revised
 

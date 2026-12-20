@@ -727,6 +727,16 @@ class Engine:
             raise EngineError("The plan must be approved before automation can start.", status=409, code="plan_not_approved")
         if plan.mode != project["mode"]:
             raise EngineError("Project mode changed after the plan was generated. Regenerate or revise the plan.", status=409, code="mode_mismatch")
+        if plan.blueprint_id:
+            latest_bp = self.db.get_latest_blueprint(project_id)
+            if not latest_bp or latest_bp.get("blueprint_id") != plan.blueprint_id or latest_bp.get("design_hash") != plan.blueprint_hash:
+                raise EngineError(
+                    "The voxel blueprint changed after this plan was approved. Review and approve the blueprint again before starting.",
+                    status=409,
+                    code="blueprint_stale",
+                )
+            if latest_bp.get("validation_errors"):
+                raise EngineError("The blueprint has validation errors. Fix them before starting.", status=409, code="blueprint_invalid")
         if plan.mode == "survival":
             if not plan.materials_ready:
                 raise EngineError(

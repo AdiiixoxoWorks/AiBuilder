@@ -4,6 +4,7 @@ import { ApiError, del, get, patch, post, setCsrfToken } from './api';
 import { useVoice } from './speech';
 import type { Bootstrap, ControllerStatus, LogEntry, ProjectDetail, ProjectSummary, ProviderInfo } from './types';
 import { AuthScreen } from './components/AuthScreen';
+import { BlueprintPage } from './components/BlueprintPage';
 import { BottomDock } from './components/BottomDock';
 import { CalibrationModal, PlanReviewModal, RecoveryModal, ScreenshotModal } from './components/Modals';
 import { RightRail } from './components/RightRail';
@@ -431,29 +432,43 @@ export default function App() {
     }
   };
 
-  const generatePlan = async (pid?: string | null, openModal = true) => {
+  const generatePlan = async (pid?: string | null, openModal = true, blueprintBody: any = {}) => {
     const target = pid || projectIdRef.current;
     if (!target) return;
     setBusy('generate-plan');
     setErrorBanner('');
     try {
-      await post(`/projects/${target}/plan/generate`, {}, { timeoutMs: 0 });
+      await post(`/projects/${target}/blueprint/generate`, blueprintBody || {}, { timeoutMs: 0 });
       await refreshAll(target);
-      toast('Plan generated. Review it, then approve it. Nothing runs yet.', 'success');
+      toast('Blueprint and plan generated. Review the voxel preview and materials, then approve. Nothing runs yet.', 'success');
       if (openModal) setPlanModalOpen(true);
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Plan generation failed.');
+      setErrorBanner(err?.message || 'Blueprint generation failed.');
       await refreshAll(target).catch(() => {});
     } finally {
       setBusy(null);
     }
   };
 
-  const onCreated = async (pid: string, uploadError: string) => {
+  const onCreated = async (pid: string, uploadError: string, blueprintBody: any = {}) => {
     await refreshAll(pid);
-    setView('dashboard');
     if (uploadError) toast(`Project created, but reference upload failed: ${uploadError}`, 'warn');
-    await generatePlan(pid, true);
+    if (blueprintBody?.construction_mode === 'terrain') {
+      setView('blueprint');
+      toast('Project created. Capture the build location and survey the terrain, then generate the terrain-adaptive blueprint.', 'info');
+      return;
+    }
+    setView('dashboard');
+    await generatePlan(pid, true, blueprintBody || {});
+  };
+
+  const openBlueprintFor = async (pid: string) => {
+    try {
+      if (pid !== projectIdRef.current) await refreshAll(pid);
+      setView('blueprint');
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Could not open blueprint.');
+    }
   };
 
   const openPlanFor = async (pid: string) => {
@@ -546,12 +561,25 @@ export default function App() {
             busy={busy}
           />
         );
+      case 'blueprint':
+        return (
+          <BlueprintPage
+            detail={detail}
+            busy={busy}
+            setBusy={setBusy}
+            onRefreshAll={refreshAll}
+            onToast={toast}
+            onError={handleError}
+            onOpenNewBuild={() => setView('new')}
+            onOpenPlan={() => (detail?.plan ? setPlanModalOpen(true) : toast('Generate a blueprint first.', 'warn'))}
+          />
+        );
       case 'new':
         return <NewBuildPage onCreated={onCreated} onError={handleError} busy={busy} setBusy={setBusy} />;
       case 'projects':
-        return <ProjectsPage projects={projects} activeProjectId={projectId} onOpen={selectProject} onDelete={deleteProject} onNew={() => setView('new')} onOpenPlanFor={openPlanFor} />;
+        return <ProjectsPage projects={projects} activeProjectId={projectId} onOpen={selectProject} onDelete={deleteProject} onNew={() => setView('new')} onOpenPlanFor={openPlanFor} onOpenBlueprint={openBlueprintFor} />;
       case 'plans':
-        return <PlansPage projects={projects} onOpenPlanFor={openPlanFor} onOpenProject={selectProject} />;
+        return <PlansPage projects={projects} onOpenPlanFor={openPlanFor} onOpenProject={selectProject} onOpenBlueprint={openBlueprintFor} />;
       case 'jobs':
         return <JobsPage jobs={jobs} projects={projects} controller={controller} detail={detail} onOpenProject={selectProject} onOpenRecoveryJob={openRecoveryByJob} onOpenRecovery={openRecovery} />;
       case 'history':
