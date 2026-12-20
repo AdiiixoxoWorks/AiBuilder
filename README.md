@@ -14,7 +14,7 @@ A local web app that helps you plan and build Minecraft structures using **only 
 - **Safety controller** — independent of AI, voice and network. Emergency Stop releases all inputs and latches off; browser disconnect pauses automation after a grace period; focus loss stops input; PyAutoGUI fail-safe and a global hotkey are available on the real backend.
 - **Chat & voice** — text chat and browser speech recognition/synthesis share project state. Low-confidence voice input asks for clarification and changes nothing. "Stop speaking" only controls audio.
 - **Checkpoints & recovery** — a checkpoint is saved after each verified step and on pause/stop. After a controller restart, jobs are marked interrupted and never auto-resume; recovery requires confirming a fresh screenshot.
-- **AI providers** — local Mock rules (default, no network), official Freebuff API (text-only; no images are ever sent), NVIDIA NIM hosted API (build.nvidia.com free trial tier; cloud, needs internet), local Ollama (offline, optional vision), and any OpenAI-compatible endpoint (external image sharing is off by default).
+- **AI providers** — NVIDIA NIM is the default, using `nvidia/nemotron-3.5-super-vl-120b-a12b` (NVIDIA free endpoint; requires your own API key and internet). Mock rules remain available for offline demos/tests, alongside Freebuff, local Ollama and custom OpenAI-compatible endpoints. External image sharing is off by default.
 - **Logs, screenshots, projects** — local SQLite, local image/screenshot folders, timestamped logs with secret redaction, `.txt`/`.ndjson` export, retention pruning.
 
 ## Builder roadmap: image-to-blueprint
