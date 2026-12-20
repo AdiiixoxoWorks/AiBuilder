@@ -55,6 +55,6 @@ temp/
 *.swo
 *~
 
-# Keep the generated frontend production bundle tracked only if the project
-# intentionally ships it; do not ignore frontend/dist by default.
+# Keep the production UI bundle tracked while the controller serves it.
 !frontend/dist/
+!frontend/dist/**
