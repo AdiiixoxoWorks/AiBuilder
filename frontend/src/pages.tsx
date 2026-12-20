@@ -125,7 +125,7 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
         setLocalError(`The selected area is ${width} × ${height} × ${depth} blocks. Width/depth must be 3–41 and height 3–40 blocks.`);
         return;
       }
-      coordinateInstruction = `\\n\\nEXACT MINECRAFT BUILD AREA (user supplied; do not reinterpret): First corner A (upper-left reference): X=${a.x}, Y=${a.y}, Z=${a.z}. Opposite corner B (lower-right reference): X=${b.x}, Y=${b.y}, Z=${b.z}. Inclusive bounds: X=${Math.min(a.x, b.x)}..${Math.max(a.x, b.x)}, Y=${Math.min(a.y, b.y)}..${Math.max(a.y, b.y)}, Z=${Math.min(a.z, b.z)}..${Math.max(a.z, b.z)}. Footprint=${width} blocks wide × ${depth} blocks deep; vertical span=${height} blocks. Front/entrance faces ${String(form.front_direction).toUpperCase()}. Place the front facade toward that direction. Keep every planned block inside these bounds. Do not move or expand the area. Treat Y as Minecraft vertical height.`;
+      coordinateInstruction = `\n\nEXACT MINECRAFT BUILD AREA (user supplied; do not reinterpret): First corner A (upper-left reference): X=${a.x}, Y=${a.y}, Z=${a.z}. Opposite corner B (lower-right reference): X=${b.x}, Y=${b.y}, Z=${b.z}. Inclusive bounds: X=${Math.min(a.x, b.x)}..${Math.max(a.x, b.x)}, Y=${Math.min(a.y, b.y)}..${Math.max(a.y, b.y)}, Z=${Math.min(a.z, b.z)}..${Math.max(a.z, b.z)}. Footprint=${width} blocks wide × ${depth} blocks deep; vertical span=${height} blocks. Front/entrance faces ${String(form.front_direction).toUpperCase()}. Place the front facade toward that direction. Keep every planned block inside these bounds. Do not move or expand the area. Treat Y as Minecraft vertical height.`;
     }
     setBusy?.('new-build');
     try {
