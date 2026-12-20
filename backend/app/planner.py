@@ -619,8 +619,8 @@ def _phase_defs(mode: Mode, dims: Dimensions) -> list[Phase]:
             ),
             Phase(
                 id="phase_foundation",
-                title="Foundation",
-                description=f"Lay the approx. {dims.width}×{dims.depth} floor/foundation course inside the marked footprint.",
+                title="Flooring layer 1 & foundation",
+                description=f"FIRST BUILD LAYER: lay the complete ground-floor/foundation footprint ({dims.width}×{dims.depth}) block-by-block from the approved lowest-layer plan. Verify the full layer against the blueprint before starting walls.",
                 order=len(phases) + 1,
                 kind="build",
                 dependencies=["phase_site"],
@@ -929,7 +929,7 @@ def _compile(
     materials = build_materials(usage, mode, phase_order=PHASE_ORDER)
     steps = _build_steps(phases, palette, counts, dims, mode)
     notes = [
-        "Quantities are estimates from footprint, height, style and palette. Add a small reserve; verify actual placement needs as you build.",
+        "Material quantities are planning estimates from footprint, height, style and palette, not exact voxel counts. Show every material and its total before construction; add a small reserve and verify actual placement needs as you build.",
         "Each guided placement step is one block. The batch repeat count means separate approvals, not repeated clicks at one aim point.",
     ]
     return steps, materials, counts, notes
