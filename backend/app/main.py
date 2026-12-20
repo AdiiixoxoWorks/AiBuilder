@@ -426,9 +426,9 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         name = body.get("name")
         x, y = body.get("x"), body.get("y")
         if name not in ("creative_search", "creative_first_result"):
-            raise HTTPException(status_code=422, detail="Unknown calibration point")
+            raise HTTPException(status_code=400, detail="Unknown calibration point")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) or not (0 <= x <= 1 and 0 <= y <= 1):
-            raise HTTPException(status_code=422, detail="Calibration coordinates must be between 0 and 1")
+            raise HTTPException(status_code=400, detail="Calibration coordinates must be between 0 and 1")
         current[name] = {"x": float(x), "y": float(y)}
         db.set_setting("calibration_settings", current)
         return {"ok": True, "calibration": current}
@@ -750,7 +750,8 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
     # ---------------------------------------------------- HTTP exception handler
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-        return JSONResponse({"detail": exc.detail, "code": exc.code if hasattr(exc, "code") else "unknown"}, status_code=exc.status_code)
+        code = (exc.headers or {}).get("X-Error-Code") if exc.headers else None
+        return JSONResponse({"detail": exc.detail, "code": code or (exc.code if hasattr(exc, "code") else "unknown")}, status_code=exc.status_code)
 
     # Mount static files
     frontend_dist = config.frontend_dist
