@@ -9,6 +9,7 @@ import {
   ChevronUp,
   ClipboardCopy,
   Cpu,
+  Crosshair,
   Download,
   ExternalLink,
   FileText,
