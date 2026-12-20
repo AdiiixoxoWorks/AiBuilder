@@ -10,11 +10,12 @@ When a user uploads a reference image, the builder must show a concrete, inspect
 2. Choose which cardinal direction the front facade/entrance should face (North, South, East, West) while setting the coordinates.
 3. Upload one or more reference images and describe the build.
 4. Generate a draft blueprint constrained to the inclusive coordinate bounds. Show image interpretation separately from geometry inferred by the AI.
-5. Display a rotatable 3D block preview plus layer-by-layer 2D plans.
-6. Let the user change footprint, height, orientation, palette substitutions, and detail level. Regenerate the affected geometry after edits.
-7. Show the original reference alongside the preview, dimensions, material totals, and uncertainty warnings.
-8. User reviews and approves a specific blueprint version. Any geometry, palette, coordinate, front-direction, or dimension edit invalidates approval.
-9. Only the approved blueprint can be converted into the existing guided placement plan. The current GUI-only safety model remains in force: no automatic world edits, commands, mods, RCON, or schematic pasting.
+5. Before any construction, show the blueprint itself: a 3D overview, the full layer-by-layer plans, and front/back/left/right elevations. Let the user inspect the ground-floor layer first.
+6. Show a complete material checklist before construction starts: every block/material, total quantity, and a useful reserve recommendation. Clearly label plan-based quantities as estimates; once voxel geometry exists, derive exact block totals from that same geometry. For Survival, the user must gather/craft and confirm the listed materials before construction can start. Also show materials by construction phase so the user can gather in stages if desired.
+7. Let the user change footprint, height, orientation, palette substitutions, and detail level. Regenerate the affected geometry and material totals after edits.
+8. Show the original reference alongside the preview, dimensions, material totals, and uncertainty warnings.
+9. User reviews and approves a specific blueprint version. Any geometry, palette, coordinate, front-direction, or dimension edit invalidates approval.
+10. Only the approved blueprint can be converted into the existing guided placement plan. The first actual build layer must be the complete flooring/foundation layer from the approved lowest-layer blueprint; verify it before proceeding to framing/walls. The current GUI-only safety model remains in force: no automatic world edits, commands, mods, RCON, or schematic pasting.
 
 ## Coordinate input semantics
 
@@ -56,7 +57,7 @@ This is an illustrative schema, not generated output. Coordinates and counts mus
 - **3D view:** orbit, zoom, pan, toggle grid/axes, hide individual materials, and switch between solid and transparent views.
 - **Layer view:** select a Y level and see a top-down block-by-block map with a material legend.
 - **Elevations:** front, back, left, and right views; unknown or inferred sides must be visibly marked.
-- **Material report:** exact block counts from the voxel data, not estimates copied from prose.
+- **Material report:** list every material with quantity before construction. When a validated voxel blueprint exists, calculate exact counts from its blocks; before that, label the existing plan-based BOM as an estimate. Include reserve guidance and optional totals grouped by build phase.
 - **Reference comparison:** original image beside the preview, with visible facts and inferred details separated.
 - **Scale controls:** preserve aspect ratio and show dimensions in Minecraft blocks.
 - **World coordinates:** show corner A, corner B, inclusive world bounds, and the chosen front direction; reject out-of-bounds placements before approval.
@@ -88,6 +89,8 @@ This is an illustrative schema, not generated output. Coordinates and counts mus
 ## Acceptance criteria
 
 - An uploaded image produces a blueprint preview before the user can approve a build plan.
+- Before the first Minecraft placement, the user can inspect the whole blueprint and each layer, and sees a complete material list with quantities.
+- The first construction phase lays the entire approved ground-floor/foundation layer before walls or roof; its completion is checked against the layer plan.
 - The 3D preview, layer maps, material totals, and generated guided steps derive from the same validated block data.
 - Selecting any layer shows the exact blocks and palette legend at that height.
 - All four elevations and the 3D view are available.
