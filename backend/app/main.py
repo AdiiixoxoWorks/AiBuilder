@@ -548,6 +548,68 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
     def controller_reset_stop() -> dict[str, Any]:
         return engine.reset_stop()
 
+    @app.post(f"{API}/projects/{'{project_id}'}/materials/ready")
+    def mark_materials_ready(project_id: str) -> dict[str, Any]:
+        project = require_project(project_id)
+        raw = db.get_project_plan(project_id)
+        if not raw:
+            raise HTTPException(status_code=409, detail="Generate a plan first")
+        plan = planner.Plan.model_validate(raw)
+        if project["mode"] != "survival" or plan.mode != "survival":
+            raise HTTPException(status_code=409, detail="Materials readiness applies only to Survival mode", headers={"X-Error-Code": "wrong_mode"})
+        missing = [m.name for m in plan.materials if m.role == "finish" and (m.remaining > 0 or m.status != "Ready")]
+        if missing:
+            raise HTTPException(status_code=409, detail="Materials are not ready: " + ", ".join(missing[:8]), headers={"X-Error-Code": "materials_not_ready"})
+        plan.materials_ready = True
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        return {"ok": True, "detail": {"plan": data}}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/materials/refresh-inventory")
+    def refresh_material_inventory(project_id: str) -> dict[str, Any]:
+        project = require_project(project_id)
+        if project["mode"] != "survival":
+            raise HTTPException(status_code=409, detail="Inventory refresh is only available in Survival mode")
+        observation = db.add_inventory_observation(project_id, "manual", {"note": "Inventory refresh requires user confirmation; no inventory was assumed."})
+        return {"ok": True, "observation": observation}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/materials/generate-gathering-plan")
+    def generate_gathering_plan(project_id: str) -> dict[str, Any]:
+        project = require_project(project_id)
+        raw = db.get_project_plan(project_id)
+        if not raw:
+            raise HTTPException(status_code=409, detail="Generate a plan first")
+        plan = planner.Plan.model_validate(raw)
+        if project["mode"] != "survival" or plan.mode != "survival":
+            raise HTTPException(status_code=409, detail="Gathering plans are only available in Survival mode")
+        planner.refresh_gathering_plan(plan)
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        return {"ok": True, "plan": data, "gathering_plan": [m.model_dump(mode="json") for m in plan.materials if m.role == "finish" and m.remaining > 0]}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/materials/gather/start")
+    def start_gathering(project_id: str) -> dict[str, Any]:
+        project = require_project(project_id)
+        raw = db.get_project_plan(project_id)
+        if not raw:
+            raise HTTPException(status_code=409, detail="Generate a plan first")
+        plan = planner.Plan.model_validate(raw)
+        if project["mode"] != "survival" or plan.mode != "survival":
+            raise HTTPException(status_code=409, detail="Gathering is only available in Survival mode")
+        approval = Approval(
+            id=new_id("apr"), project_id=project_id, job_id=None, step_id=None, action_id=None,
+            kind="gathering", status="pending", title="Approve Survival gathering",
+            proposed_action="Gather only the listed materials from safe natural sources; do not mine or alter protected structures.",
+            reason="Gathering can affect the world and requires explicit user attestation.",
+            expected_outcome="Remaining finish materials are gathered safely.",
+            location="User-confirmed safe natural sources", risk_level="medium",
+            reversibility="partially reversible", scope="gathering checklist only",
+            changes_design=False, attestation_required="I confirm these are safe natural sources and no protected structures will be altered.",
+            created_at=now_iso(),
+        ).model_dump(mode="json")
+        db.save_approval(approval)
+        return {"ok": True, "approval": approval}
+
     @app.post(f"{API}/projects/{'{project_id}'}/jobs")
     def start_project_job(project_id: str) -> dict[str, Any]:
         require_project(project_id)
@@ -600,10 +662,20 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
 
     @app.post(f"{API}/approvals/{'{approval_id}'}/approve")
     def approve_action(approval_id: str, body: ApprovalDecision) -> dict[str, Any]:
+        stored = db.get_approval(approval_id)
+        if stored and stored.get("kind") == "gathering" and stored.get("status") == "pending":
+            if not body.attestation_confirmed:
+                raise HTTPException(status_code=400, detail="This action requires you to confirm the attestation before it can run", headers={"X-Error-Code": "attestation_required"})
+            stored["status"] = "approved"
+            stored["decided_at"] = now_iso()
+            stored["decision_note"] = redact(body.note)[:500]
+            stored["attestation_confirmed"] = True
+            db.save_approval(stored)
+            return {"ok": True, "approval": stored}
         try:
             result = engine.decide_approval(approval_id, approved=True, attestation_confirmed=body.attestation_confirmed, note=body.note)
         except EngineError as exc:
-            raise HTTPException(status_code=exc.status, detail=str(exc))
+            raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
         return {"ok": True, **result}
 
     @app.post(f"{API}/approvals/{'{approval_id}'}/reject")
