@@ -707,8 +707,8 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         job = db.get_job(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
-        result = engine.pause("Paused by user")
-        return {"ok": True, "job": db.get_job(job_id), "controller": result or engine.status()}
+        engine.pause("Paused by user")
+        return {"ok": True, "job": db.get_job(job_id), "controller": engine.status()}
 
     @app.post(f"{API}/jobs/{'{job_id}'}/resume")
     def resume_job(job_id: str, body: ResumeRequest) -> dict[str, Any]:
@@ -719,7 +719,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
             result = engine.resume(confirm=body.confirm, note=body.note)
         except EngineError as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
-        return {"ok": True, "job": db.get_job(job_id), "controller": result or engine.status()}
+        return {"ok": True, "job": db.get_job(job_id), "controller": engine.status()}
 
     @app.post(f"{API}/jobs/{'{job_id}'}/recover")
     def recover_job(job_id: str, body: RecoverRequest) -> dict[str, Any]:
@@ -769,13 +769,13 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
 
     @app.get(f"{API}/logs")
     def list_logs(project_id: str | None = None, limit: int = 200, level: str | None = None, category: str | None = None, after_id: int | None = None) -> dict[str, Any]:
-        return {"logs": [redact(row) for row in db.list_logs(project_id=project_id, limit=max(1, min(limit, 1000)), level=level, category=category, after_id=after_id)]}
+        return {"logs": [json.loads(redact(dumps(row))) for row in db.list_logs(project_id=project_id, limit=max(1, min(limit, 1000)), level=level, category=category, after_id=after_id)]}
 
     @app.get(f"{API}/logs/export")
     def export_logs(project_id: str | None = None, format: str = "txt") -> Response:
         if format not in ("txt", "json"):
             raise HTTPException(status_code=400, detail="Export format must be txt or json")
-        entries = [redact(row) for row in db.list_logs(project_id=project_id, limit=1000)]
+        entries = [json.loads(redact(dumps(row))) for row in db.list_logs(project_id=project_id, limit=1000)]
         if format == "json":
             return JSONResponse({"app": "Minecraft Builder AI", "logs": entries}, headers={"Content-Disposition": "attachment; filename=logs.json"})
         content = "\n".join(f"[{x.get('ts','')}] [{x.get('level','info')}] {x.get('message','')}" for x in entries)
