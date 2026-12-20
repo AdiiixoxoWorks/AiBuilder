@@ -249,6 +249,13 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
             response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
         return response
 
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        index_file = config.frontend_dist / "index.html"
+        if index_file.exists():
+            return HTMLResponse(index_file.read_text(encoding="utf-8"))
+        return HTMLResponse("<!doctype html><html><head><meta charset='utf-8'><title>Minecraft Builder AI</title></head><body><main><h1>Minecraft Builder AI</h1><p>Local controller is running. Open the built frontend to use the interface.</p></main></body></html>")
+
     # ---------------------------------------------------- running apps (for game app selector)
     @app.get(f"{API}/running-apps")
     def list_running_apps(request: Request) -> dict[str, Any]:
@@ -375,6 +382,41 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         db.create_project(project)
         hub.log("Project created: " + project["name"], level="success", category="project", project_id=project["id"])
         return {"ok": True, "project": project}
+
+    @app.get(f"{API}/projects/{'{project_id}'}")
+    def get_project(project_id: str) -> dict[str, Any]:
+        project = db.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return {"project": project, "plan": db.get_project_plan(project_id), "images": db.list_project_images(project_id), "jobs": db.list_jobs(project_id, 20)}
+
+    @app.patch(f"{API}/projects/{'{project_id}'}")
+    def update_project(project_id: str, body: ProjectUpdate) -> dict[str, Any]:
+        if not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        db.update_project(project_id, body.model_dump(exclude_unset=True, exclude_none=True))
+        return {"ok": True, "project": db.get_project(project_id)}
+
+    @app.delete(f"{API}/projects/{'{project_id}'}")
+    def delete_project(project_id: str) -> dict[str, Any]:
+        if not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        db.delete_project(project_id)
+        return {"ok": True}
+
+    @app.put(f"{API}/settings/calibration")
+    def update_calibration(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        current = db.get_setting("calibration_settings", {}) or {}
+        name = body.get("name")
+        x, y = body.get("x"), body.get("y")
+        if name not in ("creative_search", "creative_first_result"):
+            raise HTTPException(status_code=422, detail="Unknown calibration point")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) or not (0 <= x <= 1 and 0 <= y <= 1):
+            raise HTTPException(status_code=422, detail="Calibration coordinates must be between 0 and 1")
+        current[name] = {"x": float(x), "y": float(y)}
+        db.set_setting("calibration_settings", current)
+        return {"ok": True, "calibration": current}
 
     # ---------------------------------------------------- WebSocket
     @app.websocket(f"{API}/ws")
