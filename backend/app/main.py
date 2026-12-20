@@ -255,35 +255,85 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         hub.log("Browser session unpaired.", level="info", category="system")
         return payload
 
+    # ---------------------------------------------------- health/session
+    @app.get(f"{API}/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "local_only": True, "version": __version__}
+
+    @app.get(f"{API}/session")
+    def session_status(request: Request) -> dict[str, Any]:
+        ctx = auth.authenticate(request.cookies.get(SESSION_COOKIE))
+        if ctx is None:
+            return {"authenticated": False}
+        return {"authenticated": True, "csrf_token": ctx.csrf_token, "device_name": ctx.device_name}
+
     # ---------------------------------------------------- settings
     @app.get(f"{API}/settings")
     def get_settings() -> dict[str, Any]:
         return {
             "general": {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})},
-            "provider": {},
-            "calibration": {},
+            "provider": providers.public_settings(),
+            "calibration": db.get_setting("calibration_settings", {}) or {},
             "controller": {"backend": gui_backend.name, "simulated": gui_backend.simulated, "game_app_names": list(config.game_app_names), "hotkey": engine.hotkey_status},
         }
 
     @app.patch(f"{API}/settings")
     def update_settings(request: Request, body: SettingsUpdate) -> dict[str, Any]:
         auth.enforce_origin(request)
-        return {"ok": True}
+        current = {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})}
+        current.update(body.model_dump(exclude_unset=True, exclude_none=True))
+        db.set_setting("general_settings", current)
+        return {"ok": True, "general": current}
+
+    @app.get(f"{API}/settings/providers")
+    def get_provider_settings() -> dict[str, Any]:
+        return providers.public_settings()
+
+    @app.patch(f"{API}/settings/providers")
+    def update_provider_settings(request: Request, body: ProviderSettingsUpdate) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        return providers.update(body)
 
     # ---------------------------------------------------- bootstrap
     @app.get(f"{API}/bootstrap")
-    def api_bootstrap(project_id: str | None = None) -> dict[str, Any]:
-        return {}
+    def api_bootstrap(request: Request, project_id: str | None = None) -> dict[str, Any]:
+        projects = db.list_projects()
+        selected = db.get_project(project_id) if project_id else (projects[0] if projects else None)
+        return {
+            "version": __version__,
+            "session": {"authenticated": True, "device_name": request.state.auth.device_name},
+            "projects": projects,
+            "project": selected,
+            "plan": db.get_project_plan(selected["id"]) if selected else None,
+            "settings": {
+                "general": {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})},
+                "provider": providers.public_settings(),
+                "calibration": db.get_setting("calibration_settings", {}) or {},
+                "controller": {"backend": gui_backend.name, "simulated": gui_backend.simulated, "game_app_names": list(config.game_app_names), "hotkey": engine.hotkey_status},
+            },
+            "controller": engine.status(),
+            "logs": db.list_logs(project_id=selected["id"] if selected else None, limit=100),
+            "jobs": db.list_jobs(project_id=selected["id"] if selected else None, limit=20),
+        }
 
     # ---------------------------------------------------- projects
     @app.get(f"{API}/projects")
     def list_projects() -> dict[str, Any]:
-        return {"projects": []}
+        return {"projects": db.list_projects()}
 
     @app.post(f"{API}/projects")
     def create_project(request: Request, body: ProjectCreate) -> dict[str, Any]:
-        auth.enforce_origin(request)
-        return {"ok": True}
+        now = now_iso()
+        project = {
+            "id": new_id("prj"),
+            **body.model_dump(),
+            "current_plan_id": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        db.create_project(project)
+        hub.log("Project created: " + project["name"], level="success", category="project", project_id=project["id"])
+        return {"ok": True, "project": project}
 
     # ---------------------------------------------------- HTTP exception handler
     @app.exception_handler(HTTPException)
