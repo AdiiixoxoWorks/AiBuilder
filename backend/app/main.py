@@ -343,6 +343,20 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         auth.enforce_origin(request)
         return providers.update(body)
 
+    @app.get(f"{API}/providers")
+    def get_providers() -> dict[str, Any]:
+        return {"provider": providers.public_settings()}
+
+    @app.patch(f"{API}/providers")
+    def update_providers(request: Request, body: ProviderSettingsUpdate) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        return {"ok": True, "provider": providers.update(body)}
+
+    @app.post(f"{API}/providers/test")
+    def provider_test(request: Request, body: ProviderTestRequest) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        return providers.test(body.provider_id)
+
     # ---------------------------------------------------- bootstrap
     @app.get(f"{API}/bootstrap")
     def api_bootstrap(request: Request, project_id: str | None = None) -> dict[str, Any]:
@@ -514,7 +528,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
             item.confirmed_quantity = confirmed
             item.remaining = max(0, item.required - confirmed)
             item.status = "Ready" if item.remaining == 0 else ("Blocked" if item.blocked_reason else "Needed")
-            planner.recompute_plan_materials(plan)
+            planner.recompute_plan_materials(plan.materials, plan.mode)
             if plan.status == "approved":
                 planner.unapprove_plan(plan)
         data = plan.model_dump(mode="json")
