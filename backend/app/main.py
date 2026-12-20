@@ -689,7 +689,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         try:
             job = engine.start_job(project_id)
         except EngineError as exc:
-            raise HTTPException(status_code=exc.status, detail=str(exc))
+            raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
         return {"ok": True, "job": job}
 
     @app.get(f"{API}/jobs/{'{job_id}'}")
@@ -715,7 +715,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         try:
             result = engine.resume(confirm=body.confirm, note=body.note)
         except EngineError as exc:
-            raise HTTPException(status_code=exc.status, detail=str(exc))
+            raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
         return {"ok": True, "job": db.get_job(job_id), "controller": result or engine.status()}
 
     @app.post(f"{API}/jobs/{'{job_id}'}/recover")
@@ -723,7 +723,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         try:
             result = engine.recover_job(job_id, confirm_world=body.confirm_world, note=body.note)
         except EngineError as exc:
-            raise HTTPException(status_code=exc.status, detail=str(exc))
+            raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
         return {"ok": True, **result}
 
     @app.get(f"{API}/jobs/{'{job_id}'}/recovery")
@@ -731,7 +731,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         try:
             return engine.recovery_info(job_id)
         except EngineError as exc:
-            raise HTTPException(status_code=exc.status, detail=str(exc))
+            raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
 
     @app.post(f"{API}/approvals/{'{approval_id}'}/approve")
     def approve_action(approval_id: str, body: ApprovalDecision) -> dict[str, Any]:
@@ -756,7 +756,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         try:
             result = engine.decide_approval(approval_id, approved=False, attestation_confirmed=body.attestation_confirmed, note=body.note)
         except EngineError as exc:
-            raise HTTPException(status_code=exc.status, detail=str(exc))
+            raise HTTPException(status_code=exc.status, detail=str(exc), headers={"X-Error-Code": exc.code})
         return {"ok": True, **result}
 
     @app.get(f"{API}/projects/{'{project_id}'}/checkpoints")
