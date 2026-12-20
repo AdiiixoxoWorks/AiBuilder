@@ -31,6 +31,7 @@ from .db import Database
 from .engine import DEFAULT_GENERAL, ConfirmationRequired, Engine, EngineError
 from .events import EventHub
 from . import materials as material_catalog
+from . import blueprint as blueprint_contract
 from .imaging import prepare_for_model, sha256_bytes, validate_image_bytes
 from .models import (
     Approval,
@@ -534,6 +535,78 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         data = plan.model_dump(mode="json")
         db.save_plan(data)
         return {"ok": True, "plan": data}
+
+    # ---------------------------------------------------- validated voxel blueprint API
+    @app.get(f"{API}/projects/{'{project_id}'}/blueprint")
+    def get_blueprint(project_id: str) -> dict[str, Any]:
+        require_project(project_id)
+        saved = db.get_setting("blueprint:" + project_id)
+        if not saved:
+            raise HTTPException(status_code=404, detail="Blueprint not found")
+        return {"blueprint": saved}
+
+    @app.put(f"{API}/projects/{'{project_id}'}/blueprint")
+    def save_blueprint(project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        require_project(project_id)
+        try:
+            dimensions = body.get("dimensions")
+            blocks = body.get("blocks")
+            corner_a = body.get("corner_a")
+            corner_b = body.get("corner_b")
+            orientation = str(body.get("front", body.get("orientation", "south"))).lower()
+            origin = body.get("origin")
+            bounds = body.get("bounds")
+            if corner_a is not None or corner_b is not None:
+                if not isinstance(corner_a, dict) or not isinstance(corner_b, dict):
+                    raise blueprint_contract.BlueprintValidationError("corner_a and corner_b must both be coordinate objects")
+                axes = ("x", "y", "z")
+                if any(isinstance(c.get(axis), bool) or not isinstance(c.get(axis), int) for c in (corner_a, corner_b) for axis in axes):
+                    raise blueprint_contract.BlueprintValidationError("corner coordinates must be integers")
+                min_x, max_x = sorted((corner_a["x"], corner_b["x"]))
+                min_y, max_y = sorted((corner_a["y"], corner_b["y"]))
+                min_z, max_z = sorted((corner_a["z"], corner_b["z"]))
+                height = dimensions.get("height") if isinstance(dimensions, dict) else body.get("height")
+                if height is None:
+                    height = max_y - min_y + 1
+                width_span, depth_span = max_x - min_x + 1, max_z - min_z + 1
+                dimensions = {
+                    "width": depth_span if orientation in ("east", "west") else width_span,
+                    "depth": width_span if orientation in ("east", "west") else depth_span,
+                    "height": height,
+                }
+                origin = {"x": min_x, "y": min_y, "z": min_z}
+                bounds = {
+                    "x": {"min": min_x, "max": max_x},
+                    "y": {"min": min_y, "max": min_y + height - 1},
+                    "z": {"min": min_z, "max": max_z},
+                }
+            validated = blueprint_contract.validate_blueprint(
+                dimensions=dimensions,
+                blocks=blocks,
+                origin=origin,
+                orientation=orientation,
+            )
+            if bounds:
+                world_blocks = []
+                for block in validated["blocks"]:
+                    world = blueprint_contract.transform_block_to_world(
+                        block, origin=validated["origin"], dimensions=validated["dimensions"],
+                        orientation=validated["orientation"], bounds=bounds,
+                    )
+                    world_blocks.append({**block, "world": world})
+                validated["world_blocks"] = world_blocks
+                validated["bounds"] = bounds
+            validated["front"] = orientation
+            validated["status"] = "validated"
+        except (blueprint_contract.BlueprintValidationError, TypeError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc), headers={"X-Error-Code": "blueprint_invalid"})
+        db.set_setting("blueprint:" + project_id, validated)
+        hub.log("Voxel blueprint validated and saved.", level="success", category="blueprint", project_id=project_id, data={"block_count": validated["block_count"], "orientation": orientation})
+        return {"ok": True, "blueprint": validated}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/blueprint/validate")
+    def validate_blueprint(project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return save_blueprint(project_id, body)
 
     # ---------------------------------------------------- controller, jobs, approvals, logs and chat
     @app.get(f"{API}/controller/status")
