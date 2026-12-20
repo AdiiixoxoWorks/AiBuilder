@@ -1,0 +1,9 @@
+[project]
+name = "minecraft-builder-ai"
+version = "0.1.0"
+description = "Local web UI and safety controller for GUI-only Minecraft building assistance"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["backend"]

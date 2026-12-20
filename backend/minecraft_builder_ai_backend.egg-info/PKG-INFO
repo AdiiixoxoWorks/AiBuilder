@@ -1,0 +1,17 @@
+Metadata-Version: 2.4
+Name: minecraft-builder-ai-backend
+Version: 0.1.0
+Summary: Local FastAPI controller for Minecraft Builder AI (GUI-only automation)
+Requires-Python: >=3.11
+Requires-Dist: fastapi<1,>=0.115
+Requires-Dist: uvicorn<1,>=0.30
+Requires-Dist: websockets<17,>=13
+Requires-Dist: pydantic<3,>=2.8
+Requires-Dist: python-multipart>=0.0.9
+Requires-Dist: Pillow>=10.4
+Requires-Dist: pyautogui>=0.9.54
+Requires-Dist: pynput>=1.7.7
+Requires-Dist: keyring>=25
+Requires-Dist: httpx<1,>=0.27
+Provides-Extra: dev
+Requires-Dist: pytest<10,>=8; extra == "dev"

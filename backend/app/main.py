@@ -1,0 +1,305 @@
+"""FastAPI application: authenticated local API, WebSocket events and static web UI."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+import shutil
+import sys
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+from . import __version__, planner
+from .auth import CSRF_HEADER, SESSION_COOKIE, AuthManager, client_key
+from .automation.base import PermissionMissingError, ScreenCaptureError
+from .automation.controller import InputController
+from .automation.fake import FakeBackend
+from .automation.hotkey import GlobalHotkeyListener
+from .automation.macos import MacOSBackend
+from .chat import ChatService
+from .config import AppConfig
+from .db import Database
+from .engine import DEFAULT_GENERAL, ConfirmationRequired, Engine, EngineError
+from .events import EventHub
+from . import materials as material_catalog
+from .imaging import prepare_for_model, sha256_bytes, validate_image_bytes
+from .models import (
+    Approval,
+    ApprovalDecision,
+    ChatRequest,
+    LookRequest,
+    MaterialUpdateRequest,
+    MovementStartRequest,
+    PairRequest,
+    PlanPatchRequest,
+    PlanReviseRequest,
+    ProjectCreate,
+    ProjectUpdate,
+    ProviderSettingsUpdate,
+    ProviderTestRequest,
+    RecoverRequest,
+    ResumeRequest,
+    ScreenshotRequest,
+    SettingsUpdate,
+    VoiceStateUpdate,
+)
+from .providers.base import ProviderError
+from .providers.registry import ProviderRegistry
+from .secrets import SecretStore
+from .suggestions import SuggestionError, SuggestionService
+from .util import dumps, new_id, now_iso, redact
+
+API = "/api/v1"
+
+
+# --------------------------------------------------------------------------- WS
+
+class WSManager:
+    def __init__(self, hub: EventHub, auth: AuthManager):
+        self.hub = hub
+        self.auth = auth
+        self.connections: set[WebSocket] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.connections)
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.connections.add(ws)
+        self.hub.log(f"Live browser connected ({len(self.connections)} active).", level="info", category="system")
+        await self._send(ws, {"type": "hello", "data": {"clients": len(self.connections), "ts": now_iso()}, "ts": now_iso()})
+        await self._broadcast({"type": "presence", "data": {"clients": len(self.connections)}, "ts": now_iso()})
+
+    async def disconnect(self, ws: WebSocket) -> None:
+        was_present = ws in self.connections
+        self.connections.discard(ws)
+        if not was_present:
+            return
+        n = len(self.connections)
+        if n == 0:
+            self.hub.log(
+                "Browser live connection lost (0 active). Automation will pause after the configured grace period unless a browser reconnects.",
+                level="warn",
+                category="safety",
+            )
+        else:
+            self.hub.log(f"Live browser disconnected ({n} still active).", level="info", category="system")
+        await self._broadcast({"type": "presence", "data": {"clients": n}, "ts": now_iso()})
+
+    async def _send(self, ws: WebSocket, payload: dict[str, Any]) -> bool:
+        try:
+            await ws.send_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            return True
+        except Exception:
+            return False
+
+    async def _broadcast(self, payload: dict[str, Any]) -> None:
+        if not self.connections:
+            return
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        dead: list[WebSocket] = []
+        for ws in list(self.connections):
+            try:
+                await ws.send_text(text)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.connections.discard(ws)
+
+    async def broadcaster(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        while True:
+            event = await queue.get()
+            await self._broadcast(event)
+
+
+# ------------------------------------------------------------------ app state
+
+def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: bool = True) -> FastAPI:
+    config = config or AppConfig.load()
+    config.ensure_dirs()
+    db = Database(config.db_path)
+
+    # Choose backend: explicit argument > env-forced fake > stored setting > config default.
+    stored_general = db.get_setting("general_settings", {}) or {}
+    if backend is not None:
+        gui_backend = backend
+    elif config.backend == "fake":
+        gui_backend = FakeBackend()
+    elif stored_general.get("controller_backend") == "fake":
+        gui_backend = FakeBackend()
+    else:
+        gui_backend = None
+
+    hub = EventHub(db)
+    origins = [
+        f"http://127.0.0.1:{config.port}",
+        f"http://localhost:{config.port}",
+        f"http://[::1]:{config.port}",
+        f"https://127.0.0.1:{config.port}",
+        f"https://localhost:{config.port}",
+        *config.dev_origins,
+    ]
+    auth = AuthManager(
+        db,
+        data_dir=config.data_dir,
+        allowed_origins=origins,
+        pairing_code=config.pairing_code,
+        session_ttl_hours=config.pairing_ttl_hours,
+    )
+    secrets = SecretStore()
+    providers = ProviderRegistry(db, secrets, config)
+    controller_holder: dict[str, Any] = {}
+    if gui_backend is None:
+        gui_backend = MacOSBackend(fail_safe_callback=lambda: controller_holder["engine"].emergency_stop("PyAutoGUI fail-safe triggered") if "engine" in controller_holder else None)
+    controller = InputController(gui_backend, config)
+    ws_manager = WSManager(hub, auth)
+    hotkey_state: dict[str, Any] = {"available": False, "label": GlobalHotkeyListener.display_name(config.hotkey), "error": "not started"}
+    engine = Engine(
+        db, hub, controller, config, providers,
+        ws_clients_provider=lambda: ws_manager.count,
+        hotkey_status=hotkey_state,
+    )
+    controller_holder["engine"] = engine
+    suggestions = SuggestionService(db, hub, providers, engine)
+    hotkey_listener: GlobalHotkeyListener | None = None
+
+    def suggestion_hook(project_id: str, trigger: str) -> None:
+        try:
+            suggestions.evaluate(project_id, trigger=trigger, force=False)
+        except Exception as exc:
+            hub.log(f"Suggestion review skipped: {type(exc).__name__}: {str(exc)[:140]}", level="warn", category="suggestion", project_id=project_id, data={"trigger": trigger})
+
+    engine.suggestion_hook = suggestion_hook
+
+    transient: dict[str, Any] = {"provider_status": None, "voice_state": {"state": "idle", "detail": "", "updated_at": now_iso()}}
+
+    async def start_tasks(app: FastAPI) -> None:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=4000)
+        hub.bind_loop(loop, queue)
+        ws_manager._loop = loop
+        app.state.broadcaster = asyncio.create_task(ws_manager.broadcaster(queue), name="mcb-broadcaster")
+        nonlocal hotkey_listener
+        if start_hotkey:
+            def on_hotkey() -> None:
+                engine.emergency_stop("Global emergency hotkey pressed")
+            hotkey_listener = GlobalHotkeyListener(config.hotkey, on_hotkey)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> Any:
+        app.state.auth = auth
+        app.state.db = db
+        app.state.engine = engine
+        app.state.ws_manager = ws_manager
+        yield
+        if hotkey_listener:
+            hotkey_listener.stop()
+
+    app = FastAPI(lifespan=lifespan)
+
+    # ---------------------------------------------------- running apps (for game app selector)
+    @app.get(f"{API}/running-apps")
+    def list_running_apps(request: Request) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        ctx = auth.authenticate(request.cookies.get(SESSION_COOKIE))
+        if ctx is None:
+            raise HTTPException(status_code=401, detail="Not paired. Enter the pairing code from the controller.")
+        apps = []
+        try:
+            from AppKit import NSWorkspace
+            ws = NSWorkspace.sharedWorkspace()
+            for a in ws.runningApplications():
+                name = str(a.localizedName() or "")
+                bundle = str(a.bundleIdentifier() or "")
+                if name and name not in ("", "Unknown"):
+                    apps.append({"name": name, "bundle_id": bundle})
+        except Exception:
+            pass
+        # Deduplicate by name and sort.
+        seen = set()
+        unique = []
+        for a in apps:
+            if a["name"] not in seen:
+                seen.add(a["name"])
+                unique.append(a)
+        unique.sort(key=lambda x: x["name"].lower())
+        return {"apps": unique}
+
+    # ---------------------------------------------------- pair/unpair
+    @app.post(f"{API}/pair")
+    def pair(request: Request, body: PairRequest) -> JSONResponse:
+        auth.enforce_origin(request)
+        token, ctx = auth.pair(body.code, body.device_name, client_key(request))
+        hub.log(f"Browser paired as '{ctx.device_name}'.", level="success", category="system")
+        payload = JSONResponse({"ok": True, "csrf_token": ctx.csrf_token, "csrf_header": CSRF_HEADER, "device_name": ctx.device_name})
+        auth.set_session_cookie(payload, token)
+        return payload
+
+    @app.post(f"{API}/unpair")
+    def unpair(request: Request) -> JSONResponse:
+        ctx = request.state.auth
+        auth.revoke(ctx)
+        payload = JSONResponse({"ok": True})
+        payload.delete_cookie(SESSION_COOKIE, path="/")
+        hub.log("Browser session unpaired.", level="info", category="system")
+        return payload
+
+    # ---------------------------------------------------- settings
+    @app.get(f"{API}/settings")
+    def get_settings() -> dict[str, Any]:
+        return {
+            "general": {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})},
+            "provider": {},
+            "calibration": {},
+            "controller": {"backend": gui_backend.name, "simulated": gui_backend.simulated, "game_app_names": list(config.game_app_names), "hotkey": engine.hotkey_status},
+        }
+
+    @app.patch(f"{API}/settings")
+    def update_settings(request: Request, body: SettingsUpdate) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        return {"ok": True}
+
+    # ---------------------------------------------------- bootstrap
+    @app.get(f"{API}/bootstrap")
+    def api_bootstrap(project_id: str | None = None) -> dict[str, Any]:
+        return {}
+
+    # ---------------------------------------------------- projects
+    @app.get(f"{API}/projects")
+    def list_projects() -> dict[str, Any]:
+        return {"projects": []}
+
+    @app.post(f"{API}/projects")
+    def create_project(request: Request, body: ProjectCreate) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        return {"ok": True}
+
+    # ---------------------------------------------------- HTTP exception handler
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+        return JSONResponse({"detail": exc.detail, "code": exc.code if hasattr(exc, "code") else "unknown"}, status_code=exc.status_code)
+
+    # Mount static files
+    frontend_dist = config.frontend_dist
+    if frontend_dist.exists():
+        app.mount("/static", StaticFiles(directory=str(frontend_dist)), name="static")
+    else:
+        fallback = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+        if fallback.exists():
+            app.mount("/static", StaticFiles(directory=str(fallback)), name="static")
+
+    return app
+
+
+app = create_app()

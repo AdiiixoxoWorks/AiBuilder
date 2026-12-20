@@ -1,0 +1,176 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-ink-900 text-ink-100 font-sans antialiased;
+  background-image:
+    radial-gradient(1100px 520px at 18% -10%, rgba(255, 53, 71, 0.11), transparent 62%),
+    radial-gradient(900px 480px at 105% 0%, rgba(94, 234, 212, 0.055), transparent 60%),
+    linear-gradient(180deg, #0b0c0f 0%, #090a0d 100%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: rgba(255, 53, 71, 0.35);
+  color: #fff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2f3645 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #2a3040;
+  border-radius: 8px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #3b4458;
+}
+
+@layer components {
+  .panel {
+    @apply rounded-xl border border-ink-700/80 bg-ink-850/90 shadow-panel backdrop-blur-sm;
+  }
+
+  .panel-head {
+    @apply flex items-center justify-between gap-2 border-b border-ink-700/70 px-4 py-2.5;
+  }
+
+  .label {
+    @apply font-mono text-[10px] uppercase tracking-[0.16em] text-ink-300;
+  }
+
+  .kicker {
+    @apply font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-mcb-400;
+  }
+
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-lg border border-ink-600 bg-ink-750 px-3 py-1.5 text-sm font-medium text-ink-100 transition hover:border-ink-500 hover:bg-ink-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-mcb-400/70 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+
+  .btn-sm {
+    @apply px-2 py-1 text-xs;
+  }
+
+  .btn-primary {
+    @apply border-mcb-500/70 bg-gradient-to-b from-mcb-500 to-mcb-600 text-white shadow-[0_8px_22px_-12px_rgba(255,53,71,0.9)] hover:border-mcb-400 hover:from-mcb-400 hover:to-mcb-500;
+  }
+
+  .btn-danger {
+    @apply border-mcb-400 bg-mcb-600 text-white shadow-glow hover:bg-mcb-500;
+  }
+
+  .btn-ghost {
+    @apply border-transparent bg-transparent text-ink-200 hover:border-ink-600 hover:bg-ink-800 hover:text-white;
+  }
+
+  .btn-signal {
+    @apply border-signal/40 bg-signal/10 text-signal hover:border-signal/70 hover:bg-signal/20;
+  }
+
+  .input,
+  .select,
+  .textarea {
+    @apply w-full rounded-lg border border-ink-600 bg-ink-900/80 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-500 focus:border-mcb-400/70 focus:outline-none focus:ring-2 focus:ring-mcb-400/20;
+  }
+
+  .textarea {
+    @apply resize-y leading-relaxed;
+  }
+
+  .select {
+    @apply appearance-none pr-8;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b5' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.65rem center;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-md border border-ink-600/80 bg-ink-800/80 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-ink-200;
+  }
+
+  .chip-red {
+    @apply border-mcb-500/40 bg-mcb-500/10 text-mcb-300;
+  }
+
+  .chip-green {
+    @apply border-signal/30 bg-signal/10 text-signal;
+  }
+
+  .chip-amber {
+    @apply border-warn/40 bg-warn/10 text-warn;
+  }
+
+  .nav-item {
+    @apply relative flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-ink-300 transition hover:bg-ink-800 hover:text-white;
+  }
+
+  .nav-item-active {
+    @apply bg-gradient-to-r from-mcb-500/20 via-mcb-500/10 to-transparent text-white;
+  }
+
+  .nav-item-active::before {
+    content: '';
+    @apply absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-mcb-500 shadow-glow;
+  }
+
+  .grid-tex {
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+
+  .stripe-bar {
+    background-image: repeating-linear-gradient(135deg, rgba(255, 53, 71, 0.9) 0 10px, rgba(11, 12, 15, 0.9) 10px 20px);
+  }
+
+  .divider {
+    @apply h-px w-full bg-ink-700/70;
+  }
+
+  .tab-btn {
+    @apply relative flex items-center gap-1.5 whitespace-nowrap px-3 py-2 font-mono text-[11px] uppercase tracking-wider text-ink-300 transition hover:text-white;
+  }
+
+  .tab-btn-active {
+    @apply text-white;
+  }
+
+  .tab-btn-active::after {
+    content: '';
+    @apply absolute inset-x-2 bottom-0 h-[2px] rounded-t bg-mcb-500;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+}

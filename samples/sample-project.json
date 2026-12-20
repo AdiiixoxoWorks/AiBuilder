@@ -1,0 +1,14 @@
+{
+  "name": "Oak Garden Cottage",
+  "description": "A small oak cottage with a stone brick foundation, a dark oak timber frame, a pitched dark oak roof with one-block overhang, a centered door, two front windows, a lantern beside the door, and a small flower box under each window. Keep the footprint clear and do not touch nearby builds.",
+  "mode": "creative",
+  "footprint_w": 7,
+  "footprint_d": 7,
+  "height": 6,
+  "style": "cottage",
+  "palette_pref": "Stone Bricks, Oak Planks, Dark Oak Log, Dark Oak Stairs, Dark Oak Slab, Glass, Lantern",
+  "complexity": "balanced",
+  "material_restrictions": "No concrete, no nether blocks, no TNT.",
+  "protected_structures": "Do not touch the existing village path, the chests, or the neighboring house.",
+  "notes": "Build on flat grass. Keep the entrance facing south."
+}
