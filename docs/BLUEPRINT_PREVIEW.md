@@ -6,13 +6,23 @@ When a user uploads a reference image, the builder must show a concrete, inspect
 
 ## User workflow
 
-1. Upload one or more reference images and describe the build.
-2. Generate a draft blueprint. Show image interpretation separately from geometry inferred by the AI.
-3. Display a rotatable 3D block preview plus layer-by-layer 2D plans.
-4. Let the user change footprint, height, orientation, palette substitutions, and detail level. Regenerate the affected geometry after edits.
-5. Show the original reference alongside the preview, dimensions, material totals, and uncertainty warnings.
-6. User reviews and approves a specific blueprint version. Any geometry, palette, or dimension edit invalidates approval.
-7. Only the approved blueprint can be converted into the existing guided placement plan. The current GUI-only safety model remains in force: no automatic world edits, commands, mods, RCON, or schematic pasting.
+1. Optionally enable **Build inside exact coordinates** and enter corner A (first / upper-left reference) and corner B (opposite / lower-right reference), each as Minecraft X, Y, Z block coordinates.
+2. Choose which cardinal direction the front facade/entrance should face (North, South, East, West) while setting the coordinates.
+3. Upload one or more reference images and describe the build.
+4. Generate a draft blueprint constrained to the inclusive coordinate bounds. Show image interpretation separately from geometry inferred by the AI.
+5. Display a rotatable 3D block preview plus layer-by-layer 2D plans.
+6. Let the user change footprint, height, orientation, palette substitutions, and detail level. Regenerate the affected geometry after edits.
+7. Show the original reference alongside the preview, dimensions, material totals, and uncertainty warnings.
+8. User reviews and approves a specific blueprint version. Any geometry, palette, coordinate, front-direction, or dimension edit invalidates approval.
+9. Only the approved blueprint can be converted into the existing guided placement plan. The current GUI-only safety model remains in force: no automatic world edits, commands, mods, RCON, or schematic pasting.
+
+## Coordinate input semantics
+
+- The user enters two opposite Minecraft world-coordinate corners: A is the first / upper-left reference corner; B is the last / opposite lower-right reference corner. Each corner contains integer X, Y, Z values.
+- Bounds are inclusive: `min(A.axis, B.axis)..max(A.axis, B.axis)` for each axis. Width = `abs(B.x - A.x) + 1`, depth = `abs(B.z - A.z) + 1`, and vertical span = `abs(B.y - A.y) + 1`.
+- The user explicitly selects the front direction at coordinate entry: North (-Z), South (+Z), East (+X), or West (-X). The entrance/front facade must face that direction.
+- The selected coordinates are world-space limits. Blueprint blocks are stored in local coordinates and transformed to world coordinates only through a single validated transform. Every transformed block must remain inside the inclusive bounds. Do not silently shift or expand the requested area.
+- The initial UI validates integer coordinates and current supported dimensions (width/depth 3–41, height 3–40). This is client-side validation only; equivalent backend validation is required before this can safely control construction.
 
 ## Blueprint data contract
 
@@ -49,6 +59,7 @@ This is an illustrative schema, not generated output. Coordinates and counts mus
 - **Material report:** exact block counts from the voxel data, not estimates copied from prose.
 - **Reference comparison:** original image beside the preview, with visible facts and inferred details separated.
 - **Scale controls:** preserve aspect ratio and show dimensions in Minecraft blocks.
+- **World coordinates:** show corner A, corner B, inclusive world bounds, and the chosen front direction; reject out-of-bounds placements before approval.
 - **Edit controls:** dimensions, orientation, palette mapping, and detail level. Changes produce a new version and require re-approval.
 - **Export:** JSON blueprint for debugging/reproducibility. Do not claim schematic export or direct world import unless separately implemented and reviewed.
 
