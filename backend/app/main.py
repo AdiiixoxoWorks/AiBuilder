@@ -41,6 +41,7 @@ from .models import (
     MovementStartRequest,
     PairRequest,
     PlanPatchRequest,
+    PlanApproveRequest,
     PlanReviseRequest,
     ProjectCreate,
     ProjectUpdate,
@@ -417,6 +418,108 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         current[name] = {"x": float(x), "y": float(y)}
         db.set_setting("calibration_settings", current)
         return {"ok": True, "calibration": current}
+
+    # ---------------------------------------------------- plan lifecycle
+    def require_project(project_id: str) -> dict[str, Any]:
+        project = db.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project
+
+    def require_plan(project_id: str) -> dict[str, Any]:
+        plan = db.get_project_plan(project_id)
+        if not plan:
+            raise HTTPException(status_code=409, detail="Generate a plan before continuing")
+        return plan
+
+    @app.post(f"{API}/projects/{'{project_id}'}/plan/generate")
+    def generate_project_plan(project_id: str) -> dict[str, Any]:
+        project = require_project(project_id)
+        images = db.list_project_images(project_id)
+        try:
+            plan = planner.generate_plan(project, images, provider_registry=providers, log=hub.log)
+        except (ValueError, ProviderError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        hub.log("Draft plan generated.", level="success", category="plan", project_id=project_id)
+        return {"ok": True, "plan": data}
+
+    @app.get(f"{API}/projects/{'{project_id}'}/plan")
+    def get_project_plan(project_id: str) -> dict[str, Any]:
+        require_project(project_id)
+        plan = db.get_project_plan(project_id)
+        if not plan:
+            raise HTTPException(status_code=404, detail="Plan not found")
+        return {"plan": plan}
+
+    @app.patch(f"{API}/projects/{'{project_id}'}/plan")
+    def patch_project_plan(project_id: str, body: PlanPatchRequest) -> dict[str, Any]:
+        require_project(project_id)
+        raw = require_plan(project_id)
+        try:
+            plan = planner.patch_plan_fields(planner.Plan.model_validate(raw), body.model_dump(exclude_unset=True, exclude_none=True))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        return {"ok": True, "plan": data}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/plan/revise")
+    def revise_project_plan(project_id: str, body: PlanReviseRequest) -> dict[str, Any]:
+        require_project(project_id)
+        raw = require_plan(project_id)
+        try:
+            plan = planner.revise_plan(planner.Plan.model_validate(raw), body.instruction)
+        except (ValueError, ProviderError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        return {"ok": True, "plan": data}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/plan/approve")
+    def approve_project_plan(project_id: str, body: PlanApproveRequest) -> dict[str, Any]:
+        require_project(project_id)
+        raw = db.get_project_plan(project_id)
+        if not raw:
+            raise HTTPException(status_code=409, detail="Generate a plan before approving")
+        plan = planner.approve_plan(planner.Plan.model_validate(raw), approved_by=request_device_name(), note=body.note)
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        hub.log("Plan approved by the local user.", level="success", category="approval", project_id=project_id)
+        return {"ok": True, "plan": data}
+
+    def request_device_name() -> str:
+        return "local user"
+
+    @app.patch(f"{API}/projects/{'{project_id}'}/materials/{'{requirement_id}'}")
+    def update_material(project_id: str, requirement_id: str, body: MaterialUpdateRequest) -> dict[str, Any]:
+        require_project(project_id)
+        raw = require_plan(project_id)
+        plan = planner.Plan.model_validate(raw)
+        item = next((m for m in plan.materials if m.id == requirement_id), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Material requirement not found")
+        patch = body.model_dump(exclude_unset=True, exclude_none=True)
+        if "substitute_material_id" in patch:
+            plan = planner.apply_material_substitute(plan, requirement_id, patch["substitute_material_id"], patch.get("substitute_name", patch["substitute_material_id"]))
+        else:
+            item = next(m for m in plan.materials if m.id == requirement_id)
+            for field in ("user_confirmed", "visually_confirmed", "estimated_quantity", "blocked_reason"):
+                if field in patch:
+                    setattr(item, field, patch[field])
+            if patch.get("clear_blocked"):
+                item.blocked_reason = None
+            confirmed = max(item.user_confirmed or 0, item.visually_confirmed or 0)
+            item.confirmed_quantity = confirmed
+            item.remaining = max(0, item.required - confirmed)
+            item.status = "Ready" if item.remaining == 0 else ("Blocked" if item.blocked_reason else "Needed")
+            planner.recompute_plan_materials(plan)
+            if plan.status == "approved":
+                planner.unapprove_plan(plan)
+        data = plan.model_dump(mode="json")
+        db.save_plan(data)
+        return {"ok": True, "plan": data}
 
     # ---------------------------------------------------- WebSocket
     @app.websocket(f"{API}/ws")
