@@ -127,6 +127,109 @@ class MacOSBackend(AutomationBackend):
             raise ScreenCaptureError("The screenshot was empty. Check Screen Recording permission for this process.")
         return img.convert("RGB")
 
+    @staticmethod
+    def list_capture_windows(game_app_names: tuple[str, ...] = ("Minecraft", "Blockintosh", "wine")) -> list[dict[str, Any]]:
+        """List visible normal application windows that can be captured directly."""
+        try:
+            import Quartz
+
+            wins = Quartz.CGWindowListCopyWindowInfo(
+                Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+                Quartz.kCGNullWindowID,
+            ) or []
+        except Exception:
+            return []
+        games = [str(g).strip().lower() for g in game_app_names if str(g).strip()]
+        out: list[dict[str, Any]] = []
+        for w in wins:
+            try:
+                layer = int(w.get("kCGWindowLayer") or 0)
+                alpha = float(w.get("kCGWindowAlpha") or 0)
+                b = w.get("kCGWindowBounds") or {}
+                x, y = int(round(b.get("X", 0))), int(round(b.get("Y", 0)))
+                width, height = int(round(b.get("Width", 0))), int(round(b.get("Height", 0)))
+            except Exception:
+                continue
+            if layer != 0 or alpha <= 0 or width < 200 or height < 150:
+                continue
+            app = str(w.get("kCGWindowOwnerName") or "")
+            title = str(w.get("kCGWindowName") or "")
+            if not app:
+                continue
+            out.append({
+                "window_id": int(w.get("kCGWindowNumber") or 0),
+                "app": app,
+                "title": title,
+                "pid": int(w.get("kCGWindowOwnerPID") or 0) or None,
+                "x": x, "y": y, "width": width, "height": height,
+            })
+        out.sort(key=lambda item: (
+            0 if any(g in item["app"].lower() for g in games) else 1,
+            -(int(item["width"]) * int(item["height"])),
+        ))
+        return out[:40]
+
+    def window_bounds(self, window_id: int) -> dict[str, int] | None:
+        for w in self.list_capture_windows():
+            if int(w["window_id"]) == int(window_id):
+                return {k: int(w[k]) for k in ("x", "y", "width", "height")}
+        return None
+
+    def capture_window(self, window_id: int) -> Image.Image:
+        """Capture one selected window directly, even when it is not frontmost."""
+        perms = self.permissions()
+        if not perms.get("screen_recording"):
+            raise PermissionMissingError(
+                "Screen Recording permission is missing. Open System Settings → Privacy & Security → Screen & System Audio Recording, "
+                "enable the Terminal (or the launcher) that starts this controller, then restart the controller."
+            )
+        try:
+            import os
+            import subprocess
+            import tempfile
+
+            fd, path = tempfile.mkstemp(prefix="mcb-window-", suffix=".png")
+            os.close(fd)
+            try:
+                proc = subprocess.run(
+                    ["/usr/sbin/screencapture", "-x", "-o", "-l", str(int(window_id)), path],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if proc.returncode != 0 or not os.path.exists(path) or os.path.getsize(path) == 0:
+                    detail = (proc.stderr or "empty image").strip()[:160]
+                    raise ScreenCaptureError(f"Could not capture the selected window (id {window_id}): {detail}")
+                with Image.open(path) as raw:
+                    img = raw.convert("RGB")
+                    img.load()
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            if img.width < 16 or img.height < 16:
+                raise ScreenCaptureError("The selected window screenshot was empty.")
+            return img
+        except ScreenCaptureError:
+            raise
+        except Exception as exc:
+            raise ScreenCaptureError(f"Could not capture the selected window: {type(exc).__name__}: {str(exc)[:160]}") from exc
+
+    @staticmethod
+    def _virtual_screen_rect() -> tuple[int, int, int, int] | None:
+        try:
+            import Quartz
+
+            _err, displays, _count = Quartz.CGGetActiveDisplayList(16, None, None)
+            rects = []
+            for display in displays:
+                b = Quartz.CGDisplayBounds(display)
+                rects.append((int(b.origin.x), int(b.origin.y), int(b.origin.x + b.size.width), int(b.origin.y + b.size.height)))
+            if not rects:
+                return None
+            return min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)
+        except Exception:
+            return None
+
     def size(self) -> tuple[int, int]:
         try:
             w, h = self._pg().size()
@@ -146,9 +249,15 @@ class MacOSBackend(AutomationBackend):
             raise PermissionMissingError(f"Could not read pointer position (Accessibility permission?): {exc}") from exc
 
     def move_to(self, x: int, y: int) -> None:
-        w, h = self.size()
-        if not (0 <= x < w and 0 <= y < h):
-            raise BoundsError("Pointer target is outside the screen")
+        rect = self._virtual_screen_rect()
+        if rect is not None:
+            min_x, min_y, max_x, max_y = rect
+            if not (min_x <= x < max_x and min_y <= y < max_y):
+                raise BoundsError("Pointer target is outside all displays")
+        else:
+            w, h = self.size()
+            if not (0 <= x < w and 0 <= y < h):
+                raise BoundsError("Pointer target is outside the screen")
         self._call(self._pg().moveTo, x, y, duration=0.0)
 
     def move_rel(self, dx: int, dy: int) -> None:
@@ -181,7 +290,57 @@ class MacOSBackend(AutomationBackend):
         # Only the controller's creative-inventory search passes allowlisted lowercase text here.
         self._call(self._pg().write, text, interval=0.02)
 
+    @staticmethod
+    def _frontmost_via_lsappinfo() -> dict[str, Any] | None:
+        """Ask LaunchServices for a fresh frontmost app.
+
+        NSWorkspace.frontmostApplication() can stay stale inside a long-running
+        server process (for example after the game was launched later). A fresh
+        lsappinfo query reports the current app on every call.
+        """
+        try:
+            import re
+            import subprocess
+
+            front = subprocess.run(
+                ["/usr/bin/lsappinfo", "front"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            asn = front.stdout.strip().splitlines()[0].strip() if front.stdout.strip() else ""
+            if not asn.startswith("ASN:"):
+                return None
+            info = subprocess.run(
+                ["/usr/bin/lsappinfo", "info", asn],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            text = info.stdout or ""
+            name_match = re.search(r'^"((?:[^"\\]|\\.)*)"', text)
+            if not name_match:
+                return None
+            name = name_match.group(1).replace('\\"', '"')
+            bundle_match = re.search(r"bundleID=(.*)", text)
+            bundle = bundle_match.group(1).strip().strip('"') if bundle_match else ""
+            if bundle in ("[ NULL ]", "NULL"):
+                bundle = ""
+            pid_match = re.search(r"\bpid = (\d+)", text)
+            return {
+                "name": name,
+                "bundle_id": bundle,
+                "pid": int(pid_match.group(1)) if pid_match else None,
+            }
+        except Exception:
+            return None
+
     def frontmost_app(self) -> dict[str, Any]:
+        # Prefer a fresh LaunchServices query so a long-running controller sees
+        # apps that were opened or switched to after server startup.
+        fresh = self._frontmost_via_lsappinfo()
+        if fresh is not None:
+            return fresh
         try:
             from AppKit import NSWorkspace  # type: ignore
 

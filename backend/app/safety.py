@@ -347,18 +347,24 @@ def action_to_primitives(action: ActionProposal, game_key_map: dict[str, str] | 
         # Calibration coordinates are added by the controller at execution time.
         return [
             {"op": "tap", "key": "e"},
-            {"op": "wait", "seconds": 0.35},
+            {"op": "wait", "seconds": 0.5},
             {"op": "calibrated_click", "point": "creative_search"},
-            {"op": "wait", "seconds": 0.12},
-            {"op": "tap_many", "key": "backspace", "count": 28, "interval": 0.008},
-            {"op": "write_search", "text": p["search_query"]},
-            {"op": "wait", "seconds": 0.45},
-            {"op": "calibrated_move", "point": "creative_first_result"},
             {"op": "wait", "seconds": 0.15},
+            {"op": "tap_many", "key": "backspace", "count": 28, "interval": 0.008},
+            {"op": "wait", "seconds": 0.1},
+            {"op": "write_search", "text": p["search_query"]},
+            {"op": "wait", "seconds": 0.8},
+            {"op": "calibrated_move", "point": "creative_first_result"},
+            # Bedrock puts the hovered item into the hotbar only after the slot key.
+            # Give the result list and hover time to settle first.
+            {"op": "wait", "seconds": 0.45},
+            {"op": "tap", "key": slot},
+            {"op": "wait", "seconds": 0.35},
+            {"op": "tap", "key": "esc"},
+            {"op": "wait", "seconds": 0.35},
+            # Select the same hotbar slot again after the inventory fully closes.
             {"op": "tap", "key": slot},
             {"op": "wait", "seconds": 0.15},
-            {"op": "tap", "key": "esc"},
-            {"op": "wait", "seconds": 0.3},
         ]
     raise ValueError(f"Unsupported action type: {t}")
 

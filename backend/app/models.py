@@ -433,6 +433,25 @@ class ScreenshotRequest(BaseModel):
     model_config = MODEL_CONFIG
 
     project_id: str | None = None
+    window_id: int | None = Field(default=None, ge=1)
+
+
+class CaptureTargetRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    window_id: int | None = Field(default=None, ge=1)
+
+
+class AutoBuildConfig(BaseModel):
+    model_config = MODEL_CONFIG
+
+    enabled: bool = False
+    x: float = Field(default=0.0, ge=-30000000, le=30000000)
+    y: float = Field(default=0.0, ge=-2000, le=2000)
+    z: float = Field(default=0.0, ge=-30000000, le=30000000)
+    yaw: float = Field(default=0.0, ge=-360, le=360)
+    pitch: float = Field(default=0.0, ge=-90, le=90)
+    degrees_per_pixel: float = Field(default=0.15, ge=0.01, le=5.0)
 
 
 class MovementStartRequest(BaseModel):

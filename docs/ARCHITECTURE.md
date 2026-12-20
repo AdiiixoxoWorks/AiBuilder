@@ -79,9 +79,9 @@ Allowed action types (`safety.ALLOWED_ACTION_TYPES`): `observe`, `wait`, `select
 
 Allowed keys: `w a s d space shift e esc 1–9`. No chat, command, function or arbitrary text keys. `creative_select_block` accepts only an allowlisted block ID, a safe search query (`[a-z0-9 _-]{1,40}`) and a hotbar slot 1–9, and requires saved calibration points. There is no shell, file, network or code-execution action.
 
-## Guided aim limitation
+## Guided aim and auto-build
 
-The planner compiles placements as guided steps with the exact blueprint world coordinates in each step hint: the human aims the crosshair at the planned spot and attests to it. The controller does not compute 3D camera angles to arbitrary targets. Exact-coordinate placement is therefore planned and displayed, not automatically aimed. This is a deliberate safety and reliability choice for the first version.
+The planner compiles placements as guided steps with the exact blueprint world coordinates in each step hint: by default the human aims the crosshair at the planned spot and attests to it. An opt-in Auto-build mode (`backend/app/autobuild.py`, settings stored as `auto_build`) stores the player's start pose and mouse degrees-per-pixel. For each placement the engine chooses a stance on a one-block ring outside the blueprint footprint, walks there with bounded W holds, turns with bounded relative mouse moves, aims at a visible support face, and right-clicks once. It keeps an estimated pose in the job record and never reads coordinates from the screen. It does not handle obstacles, uneven terrain, or blocks with no reachable support face; it pauses for help in those cases.
 
 ## Storage
 

@@ -92,7 +92,7 @@ Limits: width/depth 41, height 40, maximum 8192 blocks, maximum 3000 plan steps,
 ## Construction and verification still use guided aim
 
 - Steps list the exact world coordinates (`X=.., Y=.., Z=..`) from the blueprint, ordered foundation/terrain fill → walls → roof → details, chunked into at most 12 blocks per placement step with a repeat count.
-- **The controller does not auto-aim the camera.** Every placement remains a guided `place_at_crosshair` step: the user aims at the listed target, attests, and approves each repeat. A mouse click is not proof of the correct block; before/after screenshots verify a visible change only.
+- **Guided aim by default.** Every placement is a guided `place_at_crosshair` step: the user aims at the listed target, attests, and approves each repeat. An opt-in Auto-build mode uses an entered start pose to walk the footprint edge and aim. A mouse click is not proof of the correct block; before/after screenshots verify a visible change only.
 - Exact-coordinate placement is therefore **coordinate-planned and displayed**, not automatically executed until real GUI acceptance testing succeeds.
 
 ## Acceptance status

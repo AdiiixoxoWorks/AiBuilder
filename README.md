@@ -29,7 +29,7 @@ The blueprint pipeline is implemented end to end in the backend, planner, engine
 - **AI proposals** — optional structured JSON proposal from the active provider (NVIDIA default), validated by code through the same voxel validator. Provider errors are reported; there is no silent model substitution. See [docs/BLUEPRINT_PREVIEW.md](docs/BLUEPRINT_PREVIEW.md).
 - **Plan and job integration** — plan finish materials and guided steps derive from current blueprint voxels; steps list exact world coordinates in foundation/terrain → walls → roof → details order and are chunked into approval-gated placements. Starting or approving with a stale blueprint is refused.
 
-**Still guided aim:** the controller does not auto-aim the camera. Every placement is a `place_at_crosshair` step that you aim and approve; a click does not prove the correct block was placed at the requested coordinate. Real Minecraft GUI construction with a real session has not been tested yet. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+**Guided aim by default; experimental auto-build option:** every placement is a `place_at_crosshair` step that you aim and approve. An opt-in Auto-build mode (job panel) uses an entered player pose and mouse scale to walk the character along the footprint edge, aim at each block and place it with one approval. It estimates position from its own moves, so it is experimental and pauses when a block is out of reach; a click does not prove the correct block was placed at the requested coordinate. Real Minecraft GUI construction with a real session has not been tested yet. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## Hard safety boundary
 

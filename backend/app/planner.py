@@ -1057,21 +1057,21 @@ def _build_steps_from_blueprint(
     excavate = list(changes.get("excavate") or [])
     if bp.get("construction_mode") == "terrain" and excavate:
         for cell in excavate[:40]:
-            target = f"World X={cell['x']}, Z={cell['z']}: approved excavation from Y={cell['from_y']} to Y={cell['to_y']} ({cell['count']} block(s))"
+            target = f"X: {cell['x']}, Y: {cell['from_y']} to {cell['to_y']}, Z: {cell['z']} — excavation ({cell['count']} block(s))"
             add(
-                "phase_terrain", f"Approved excavation at X={cell['x']}, Z={cell['z']}",
+                "phase_terrain", f"Excavation at X: {cell['x']}, Z: {cell['z']}",
                 target + ". Aim at each block to remove and approve it separately. Excavation never runs without explicit approval.",
                 ActionProposal(
                     action_id=new_id("act"), action_type="remove_at_crosshair",
                     parameters={"hold_ms": 900, "removal_kind": "existing"},
                     preconditions=["minecraft_window_focused", "aim_confirmed", "block_is_in_approved_excavation_list"],
-                    expected_result=f"The approved terrain block at X={cell['x']}, Z={cell['z']} is removed.",
+                    expected_result=f"The approved terrain block at X: {cell['x']}, Z: {cell['z']} is removed.",
                     verification_required=True, risk_level="high", requires_approval=True, confidence=0.8,
-                    description=f"Remove one approved terrain block at X={cell['x']}, Y={cell['from_y']}..{cell['to_y']}, Z={cell['z']}.",
+                    description=f"Remove one approved terrain block at X: {cell['x']}, Y: {cell['from_y']} to {cell['to_y']}, Z: {cell['z']}.",
                     reason="Approved terrain excavation for the terrain-adaptive plan.",
                     expected_outcome="One terrain block is removed at the approved cell.",
                     reversibility="Terrain removal is not automatically reversible.", changes_design=True,
-                    target_hint=target, location_hint=f"Approved excavation cell X={cell['x']}, Z={cell['z']}",
+                    target_hint=target, location_hint=f"Excavation cell X: {cell['x']}, Z: {cell['z']}",
                     scope="one approved excavation block",
                 ),
                 repeat=min(int(cell.get("count", 1)), 4), guided=True, target_hint=target,
@@ -1143,19 +1143,20 @@ def _build_steps_from_blueprint(
             select_material(material, phase_id)
             slot = material_slot(material)
             name = display_name(material)
-            coords_text = "; ".join(
-                f"X={b['world']['x']}, Y={b['world']['y']}, Z={b['world']['z']}" for b in chunk
+            coords_text = "\n".join(
+                f"X: {b['world']['x']}, Y: {b['world']['y']}, Z: {b['world']['z']}" for b in chunk
             )
             world_y = chunk[0]["world"]["y"]
             if len(chunk) == 1:
-                target = f"World X={chunk[0]['world']['x']}, Y={world_y}, Z={chunk[0]['world']['z']} — place {name} ({role}, layer y={y}, blueprint v{version})"
-                title = f"Place {name} at X={chunk[0]['world']['x']}, Y={world_y}, Z={chunk[0]['world']['z']}"
+                target = f"Place {name} at X: {chunk[0]['world']['x']}, Y: {world_y}, Z: {chunk[0]['world']['z']}"
+                title = f"Place {name} at X: {chunk[0]['world']['x']}, Y: {world_y}, Z: {chunk[0]['world']['z']}"
             else:
-                target = f"Blueprint v{version} layer y={y} {role}: place {len(chunk)} × {name} at world targets: {coords_text}"
-                title = f"Place {name} — layer Y={y} ({len(chunk)} blocks)"
+                target = f"Place {len(chunk)} × {name} at:\n{coords_text}"
+                title = f"Place {name} — Y: {y} ({len(chunk)} blocks)"
             desc = (
-                f"Guided placement: {len(chunk)} separate placement(s) of {name} for the approved blueprint v{version} "
-                f"(layer y={y}, role {role}, front {orientation}). Aim at the next listed world target and approve it. "
+                f"Guided placement: {len(chunk)} placement(s) of {name} for blueprint v{version}. "
+                "Aim at the next listed coordinate and approve it. "
+                "With Auto-build turned on in the job panel, the app walks the footprint edge and aims at each listed coordinate for you (experimental). "
                 "The controller right-clicks once, releases input, captures a screenshot and checks for a visible change before continuing."
             )
             add(
@@ -1359,7 +1360,7 @@ def generate_plan(
     uncertainties.extend(
         [
             f"Block counts come from the validated voxel blueprint v{bp['version']} ({bp['block_count']} blocks). The geometry is a deterministic interpretation of the prompt, dimensions, palette and style; it is not a measurement of the reference image.",
-            "The compiled steps list exact blueprint world coordinates, but use guided aim: you aim the crosshair at each listed target and approve every placement. The controller does not auto-aim the camera.",
+            "The compiled steps list exact blueprint world coordinates. By default you aim the crosshair at each listed target and approve placements. With Auto-build turned on, the app estimates your position from an entered start pose, walks the footprint edge and aims itself (experimental).",
             "Garden, bridge, courtyard, storage interiors and other exterior dependencies are recorded as scope notes, not fully compiled geometry, unless their blocks are in the palette and appear as steps.",
             "Mobs, darkness, weather, falling, lava and other live hazards are not visible to the planner. The controller pauses when it cannot verify a safe state.",
         ]
@@ -1411,7 +1412,7 @@ def generate_plan(
     safety = [
         f"Protected by default: {protected_text}. Never mine, loot, alter or remove them.",
         "Every removal of an existing block requires explicit approval for that specific action.",
-        "Guided placements and all removal/mining actions are approval-gated. Low-risk routine steps inside the approved plan run automatically.",
+        "Guided placements and all removal/mining actions are approval-gated. Auto-build, when turned on, uses one approval for its moves and placements until a check fails. Low-risk routine steps inside the approved plan run automatically.",
         "Stop and release inputs on focus loss, emergency stop, pause, malformed state, uncertain hotbar/inventory, or player danger.",
         "Do not enter caves, start combat, cross hazardous terrain or travel far from the worksite without specific approval.",
         "Check day/night, hostile mobs, lava, cliffs, deep water and unstable terrain from screenshots before starting each phase.",
@@ -1435,7 +1436,7 @@ def generate_plan(
         dependencies += [
             "Creative inventory calibration (search box and first-result points) is required before creative_select_block can run.",
             f"Hotbar slots 1–{len(palette)} are loaded automatically through the Creative inventory (calibrated GUI).",
-            "Guided aim: you aim the crosshair for each placement approval.",
+            "Guided aim: you aim the crosshair for each placement approval, or turn on Auto-build in the job panel to let the app walk and aim from your entered start pose (experimental).",
         ]
     else:
         dependencies += [

@@ -101,7 +101,7 @@ def test_generated_blueprint_drives_plan_materials_and_foundation_first(paired):
     assert last_foundation_placement < first_wall_index
     # Every placement step carries exact world coordinates from the blueprint.
     worlds = {(b["world"]["x"], b["world"]["y"], b["world"]["z"]) for b in bp["blocks"]}
-    assert any("X=" in (s.get("target_hint") or "") for s in placements)
+    assert any("X:" in (s.get("target_hint") or "") for s in placements)
     for s in placements:
         hint = s.get("target_hint") or ""
         assert hint, "placement step must include target coordinates"
@@ -110,7 +110,7 @@ def test_generated_blueprint_drives_plan_materials_and_foundation_first(paired):
                 coords = token.replace("—", " ").split()
                 nums = {k: int(v.strip(",")) for k, v in (p.split("=") for p in coords if "=" in p and k in "XYZ")} if False else None
         # At least one world coordinate in the hint exists in the blueprint.
-        assert any(f"X={wx}, Y={wy}, Z={wz}" in hint for wx, wy, wz in worlds)
+        assert any(f"X: {wx}, Y: {wy}, Z: {wz}" in hint for wx, wy, wz in worlds)
 
     # Plan verification criteria mention the blueprint; foundation verification step exists.
     assert any(s["title"] == "Verify foundation and floor layer" for s in plan["steps"])
@@ -878,7 +878,7 @@ def test_blueprint_plan_runs_through_simulated_job_and_survives_restart(tmp_path
                     ap = st["pending_approval"]
                     # Placement approvals include the exact target coordinates from the blueprint.
                     if ap["kind"] == "aim":
-                        assert "X=" in ap["proposed_action"]
+                        assert "X:" in ap["proposed_action"]
                     rr = c1.post(f"/api/v1/approvals/{ap['id']}/approve", json={"attestation_confirmed": True})
                     assert rr.status_code == 200, rr.text
                     approvals += 1

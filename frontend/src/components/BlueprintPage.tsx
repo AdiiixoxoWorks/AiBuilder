@@ -198,7 +198,7 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
       .map((step, ordinal) => {
         const keys: string[] = [];
         const hint = String(step.target_hint || step.action?.parameters?.target_hint || '');
-        const re = /X=\s*(-?\d+),\s*Y=\s*(-?\d+),\s*Z=\s*(-?\d+)/g;
+        const re = /X\s*[:=]\s*(-?\d+),\s*Y\s*[:=]\s*(-?\d+),\s*Z\s*[:=]\s*(-?\d+)/g;
         let match: RegExpExecArray | null;
         while ((match = re.exec(hint))) keys.push(`${match[1]},${match[2]},${match[3]}`);
         return { step, ordinal, keys };

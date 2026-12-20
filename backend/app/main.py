@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -36,9 +36,11 @@ from .imaging import prepare_for_model, sha256_bytes, validate_image_bytes
 from .models import (
     Approval,
     ApprovalDecision,
+    AutoBuildConfig,
     BlueprintEditRequest,
     BlueprintGenerateRequest,
     BlueprintRegenerateRequest,
+    CaptureTargetRequest,
     ChecklistProgressUpdate,
     ChatRequest,
     LocationCaptureRequest,
@@ -340,6 +342,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
             "general": {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})},
             "provider": providers.public_settings(),
             "calibration": db.get_setting("controller_calibration", {}) or {},
+            "auto_build": engine.auto_build_config(),
             "controller": {"backend": gui_backend.name, "simulated": gui_backend.simulated, "game_app_names": list(config.game_app_names), "hotkey": engine.hotkey_status},
         }
 
@@ -1274,6 +1277,50 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
     @app.post(f"{API}/controller/reset-stop")
     def controller_reset_stop() -> dict[str, Any]:
         return engine.reset_stop()
+
+    @app.get(f"{API}/controller/capture-windows")
+    def capture_windows() -> dict[str, Any]:
+        return {"ok": True, "windows": engine.list_capture_windows(), "selected": engine.capture_target()}
+
+    @app.put(f"{API}/settings/capture-target")
+    def update_capture_target(request: Request, body: CaptureTargetRequest) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        try:
+            target = engine.set_capture_target(body.window_id)
+        except EngineError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message, headers={"X-Error-Code": exc.code}) from exc
+        return {"ok": True, "capture_target": target, "windows": engine.list_capture_windows()}
+
+    @app.get(f"{API}/settings/auto-build")
+    def get_auto_build() -> dict[str, Any]:
+        return {"ok": True, "auto_build": engine.auto_build_config()}
+
+    @app.put(f"{API}/settings/auto-build")
+    def update_auto_build(request: Request, body: AutoBuildConfig) -> dict[str, Any]:
+        auth.enforce_origin(request)
+        cfg = engine.set_auto_build_config(body.model_dump())
+        return {"ok": True, "auto_build": cfg}
+
+    @app.post(f"{API}/controller/screenshot")
+    def controller_screenshot(body: ScreenshotRequest | None = Body(default=None)) -> dict[str, Any]:
+        body = body or ScreenshotRequest()
+        if body.project_id:
+            require_project(body.project_id)
+        try:
+            shot = engine.capture_now(body.project_id, window_id=body.window_id)
+        except EngineError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message, headers={"X-Error-Code": exc.code}) from exc
+        return {"ok": True, "screenshot": _public_screenshot(shot), "capture_target": engine.capture_target()}
+
+    @app.get(f"{API}/screenshots/{'{screenshot_id}'}/image")
+    def screenshot_image(screenshot_id: str) -> FileResponse:
+        shot = db.get_screenshot(screenshot_id)
+        if not shot:
+            raise HTTPException(status_code=404, detail="Screenshot not found")
+        path = Path(str(shot.get("path") or ""))
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Screenshot image file is missing")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     def _checklist_progress_payload(project_id: str) -> dict[str, Any]:
         bp = db.get_latest_blueprint(project_id)

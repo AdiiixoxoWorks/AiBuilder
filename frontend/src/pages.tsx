@@ -39,7 +39,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { ApiError, downloadLogs, formatDateTime, formatTime, patch, post, put, relativeTime, screenshotUrl, uploadImages } from './api';
+import { ApiError, downloadLogs, formatDateTime, formatTime, get, patch, post, put, relativeTime, screenshotUrl, uploadImages } from './api';
 import { Badge, CopyButton, EmptyState, ErrorBanner, KV, Panel, RiskBadge, Spinner, StateBadge, StatusDot, Th, Td, Toggle, obsText } from './ui';
 
 const STYLE_SUGGESTIONS = ['japanese', 'castle', 'cabin', 'modern', 'house', 'medieval', 'rustic', 'tower'];
@@ -993,7 +993,7 @@ export function SettingsPage({ app, settings, controller, onUpdateGeneral, onOpe
   }, [s.suggestion_interval_seconds, s.screenshot_interval_seconds, s.browser_disconnect_grace_seconds, s.screenshot_retention, app?.backend, s.selected_game_app]);
 
   useEffect(() => {
-    fetch('/running-apps').then(res => res.json()).then(data => setRunningApps(data.apps)).catch(() => setRunningApps([]));
+    get('/running-apps').then((data: any) => setRunningApps(Array.isArray(data?.apps) ? data.apps : [])).catch(() => setRunningApps([]));
   }, []);
 
   const save = async () => {
@@ -1112,7 +1112,7 @@ export function SettingsPage({ app, settings, controller, onUpdateGeneral, onOpe
               <div className="mt-1 text-[10px] text-ink-500">If set, the controller will look for this app name instead of auto-detecting. Changes apply after restart.</div>
             </div>
             <div>
-              <button className="btn btn-secondary" onClick={() => fetch('/running-apps').then(res => res.json()).then(data => { setRunningApps(data.apps); }) } disabled={!controller}>List running apps</button>
+              <button className="btn btn-secondary" onClick={() => get('/running-apps').then((data: any) => { setRunningApps(Array.isArray(data?.apps) ? data.apps : []); }).catch(() => setRunningApps([]))} disabled={!controller}>List running apps</button>
             </div>
           </div>
           <div className="text-[10px] leading-relaxed text-ink-500">After selecting an app, restart the controller for the change to take effect.</div>
