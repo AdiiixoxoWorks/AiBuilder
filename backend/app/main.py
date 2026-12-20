@@ -71,6 +71,7 @@ class WSManager:
         self.auth = auth
         self.connections: set[WebSocket] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._send_lock = asyncio.Lock()
 
     @property
     def count(self) -> int:
@@ -78,9 +79,10 @@ class WSManager:
 
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
+        # Send hello before registering the socket so queued broadcasts cannot overtake it.
+        await self._send(ws, {"type": "hello", "data": {"clients": len(self.connections) + 1, "ts": now_iso()}, "ts": now_iso()})
         self.connections.add(ws)
         self.hub.log(f"Live browser connected ({len(self.connections)} active).", level="info", category="system")
-        await self._send(ws, {"type": "hello", "data": {"clients": len(self.connections), "ts": now_iso()}, "ts": now_iso()})
         await self._broadcast({"type": "presence", "data": {"clients": len(self.connections)}, "ts": now_iso()})
 
     async def disconnect(self, ws: WebSocket) -> None:
@@ -101,7 +103,8 @@ class WSManager:
 
     async def _send(self, ws: WebSocket, payload: dict[str, Any]) -> bool:
         try:
-            await ws.send_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            async with self._send_lock:
+                await ws.send_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
             return True
         except Exception:
             return False
@@ -113,7 +116,8 @@ class WSManager:
         dead: list[WebSocket] = []
         for ws in list(self.connections):
             try:
-                await ws.send_text(text)
+                async with self._send_lock:
+                    await ws.send_text(text)
             except Exception:
                 dead.append(ws)
         for ws in dead:
