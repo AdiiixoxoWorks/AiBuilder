@@ -29,7 +29,7 @@ from .openai_compat import (
 )
 
 DEFAULT_PROVIDER_SETTINGS: dict[str, Any] = {
-    "active_provider": "mock",
+    "active_provider": "nvidia",
     "freebuff_model": "deepseek/deepseek-v4-flash-fast",
     "nvidia_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "nvidia_supports_vision": True,

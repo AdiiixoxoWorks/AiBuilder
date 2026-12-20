@@ -2,20 +2,34 @@
 
 A local web app that helps you plan and build Minecraft structures using **only visible mouse and keyboard input**. It combines a React/TypeScript workstation UI with a Python/FastAPI controller that runs on your Mac.
 
-> **Status:** the backend, frontend, tests and docs are complete for the simulated (`fake`) backend and the macOS PyAutoGUI backend. Real Minecraft GUI automation has **not** been run on this machine yet (no Minecraft process was running and macOS permissions were not granted). See [docs/TESTING.md](docs/TESTING.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+> **Status:** backend (including the validated voxel blueprint and terrain-adaptive pipeline), frontend and automated tests are complete and passing for the simulated (`fake`) backend. Real Minecraft GUI automation and a real NVIDIA API request have **not** been run on this machine yet (no Minecraft process was running, permissions were not granted, and `NVIDIA_API_KEY` was not set). See [docs/TESTING.md](docs/TESTING.md), [docs/BLUEPRINT_PREVIEW.md](docs/BLUEPRINT_PREVIEW.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## What it does
 
-- **Design brief → structured plan** — describe a build, add optional reference images, choose Creative or Survival, and generate a plan with interpretation, dimensions, palette, phases, steps, materials and uncertainties.
-- **Plan review & approval** — review, revise by instruction, edit fields, approve a specific plan version. Editing or substituting materials resets approval.
+- **Design brief → validated voxel blueprint** — describe a build, add optional reference images, choose Creative or Survival, then generate an editable 3D voxel blueprint in Exact-Coordinate Mode (dimensions or two inclusive world corners + front direction) or Terrain-Adaptive Mode (guided terrain survey, footprint evaluation, stepped foundation).
+- **Blueprint & Terrain workspace** — interactive 3D orbit/zoom/pan preview, top-down layer plans, front/side elevations, block selection with exact coordinates, add/remove/paint/replace-material edits, undo/redo, scoped regeneration, saved versions, exact material stacks, approval.
+- **Plan review & approval** — review, revise by instruction, edit fields, approve a specific blueprint and plan version. Editing the blueprint, regenerating it, or substituting materials resets approval. A stale blueprint cannot be approved or started.
 - **Guided building** — every placement is a guided `place_at_crosshair` step. You aim the crosshair, confirm the attestation, and approve each placement. The controller selects the hotbar slot, clicks, releases inputs, captures before/after screenshots and verifies the change.
 - **Survival bill of materials** — finish lines plus raw-input lines from recipe trees. Remaining = required − max(visually confirmed, user confirmed). AI estimates are never subtracted. Readiness must be confirmed before a Survival job can start.
 - **Approval Center** — worksite confirmation, every placement/removal/mining action, view changes and gathering authorization each ask for explicit approval. Chat and voice can never approve.
 - **Safety controller** — independent of AI, voice and network. Emergency Stop releases all inputs and latches off; browser disconnect pauses automation after a grace period; focus loss stops input; PyAutoGUI fail-safe and a global hotkey are available on the real backend.
 - **Chat & voice** — text chat and browser speech recognition/synthesis share project state. Low-confidence voice input asks for clarification and changes nothing. "Stop speaking" only controls audio.
 - **Checkpoints & recovery** — a checkpoint is saved after each verified step and on pause/stop. After a controller restart, jobs are marked interrupted and never auto-resume; recovery requires confirming a fresh screenshot.
-- **AI providers** — local Mock rules (default, no network), official Freebuff API (text-only; no images are ever sent), NVIDIA NIM hosted API (build.nvidia.com free trial tier; cloud, needs internet), local Ollama (offline, optional vision), and any OpenAI-compatible endpoint (external image sharing is off by default).
+- **AI providers** — NVIDIA NIM is the default, using `nvidia/nemotron-3.5-super-vl-120b-a12b` (NVIDIA free endpoint; requires your own API key and internet). Mock rules remain available for offline demos/tests, alongside Freebuff, local Ollama and custom OpenAI-compatible endpoints. External image sharing is off by default.
 - **Logs, screenshots, projects** — local SQLite, local image/screenshot folders, timestamped logs with secret redaction, `.txt`/`.ndjson` export, retention pruning.
+
+## Voxel blueprint & terrain workflow
+
+The blueprint pipeline is implemented end to end in the backend, planner, engine, frontend and tests:
+
+- **Canonical blueprint** — deterministic voxel generator, validation, local/world coordinate transform for all four orientations, exact layer/material totals, stack report, protected areas and terrain metadata. Blueprint versions and terrain surveys are persisted in SQLite (migration 2).
+- **Edits and regeneration** — add, remove, paint, replace material, dimensions/orientation rebuild, scoped regeneration (all, palette, roof, foundation, layer, section), undo/redo for block edits, and restore any saved version as a new version. Every change recalculates materials and steps and resets approval.
+- **Exact-Coordinate Mode** — inclusive corner bounds, negative coordinates, front-facing direction, optional height override, bounds-locked block validation. All blocks stay inside the approved region.
+- **Terrain-Adaptive Mode** — honest manual location capture (screenshots cannot be read for coordinates), guided survey with confirmed/estimated/unknown cells, protected cells, footprint evaluation, stepped or pillar foundations, fill limits, and approval-gated excavation. Terrain is a guided survey, not an automatic 3D scan.
+- **AI proposals** — optional structured JSON proposal from the active provider (NVIDIA default), validated by code through the same voxel validator. Provider errors are reported; there is no silent model substitution. See [docs/BLUEPRINT_PREVIEW.md](docs/BLUEPRINT_PREVIEW.md).
+- **Plan and job integration** — plan finish materials and guided steps derive from current blueprint voxels; steps list exact world coordinates in foundation/terrain → walls → roof → details order and are chunked into approval-gated placements. Starting or approving with a stale blueprint is refused.
+
+**Guided aim by default; experimental auto-build option:** every placement is a `place_at_crosshair` step that you aim and approve. An opt-in Auto-build mode (job panel) uses an entered player pose and mouse scale to walk the character along the footprint edge, aim at each block and place it with one approval. It estimates position from its own moves, so it is experimental and pauses when a block is out of reach; a click does not prove the correct block was placed at the requested coordinate. Real Minecraft GUI construction with a real session has not been tested yet. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## Hard safety boundary
 

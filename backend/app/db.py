@@ -145,6 +145,38 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_screenshots_project ON screenshots(project_id, captured_at);
         """,
     ),
+    (
+        2,
+        """
+        CREATE TABLE IF NOT EXISTS blueprints (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'validated',
+            data_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS terrain_surveys (
+            project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+            data_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_blueprints_project ON blueprints(project_id, version);
+        """,
+    ),
+    (
+        3,
+        """
+        CREATE TABLE IF NOT EXISTS material_checklist_progress (
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            material_id TEXT NOT NULL,
+            gathered INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, material_id)
+        );
+        """,
+    ),
 ]
 
 
@@ -673,6 +705,155 @@ class Database:
             "data": loads(row["data_json"], {}),
             "created_at": row["created_at"],
         }
+
+    # ---- blueprints --------------------------------------------------------
+    def next_blueprint_version(self, project_id: str) -> int:
+        row = self.query_one("SELECT MAX(version) AS v FROM blueprints WHERE project_id = ?", (project_id,))
+        return int(row["v"] or 0) + 1 if row else 1
+
+    def save_blueprint(self, blueprint: dict[str, Any]) -> None:
+        from .util import loads
+
+        existing = self.get_blueprint(blueprint["blueprint_id"])
+        now = now_iso()
+        if existing:
+            self.execute(
+                "UPDATE blueprints SET version = ?, status = ?, data_json = ?, updated_at = ? WHERE id = ?",
+                (
+                    int(blueprint.get("version", existing.get("version", 1))),
+                    blueprint.get("status", "validated"),
+                    dumps(blueprint),
+                    now,
+                    blueprint["blueprint_id"],
+                ),
+            )
+            return
+        self.execute(
+            "INSERT INTO blueprints (id, project_id, version, status, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                blueprint["blueprint_id"],
+                blueprint["project_id"],
+                int(blueprint.get("version", 1)),
+                blueprint.get("status", "validated"),
+                dumps(blueprint),
+                blueprint.get("created_at", now),
+                now,
+            ),
+        )
+        _ = loads
+
+    def get_blueprint(self, blueprint_id: str) -> dict[str, Any] | None:
+        from .util import loads
+
+        row = self.query_one("SELECT * FROM blueprints WHERE id = ?", (blueprint_id,))
+        if not row:
+            return None
+        data = loads(row["data_json"], {})
+        data["blueprint_id"] = row["id"]
+        data["project_id"] = row["project_id"]
+        data["version"] = row["version"]
+        data["status"] = row["status"]
+        data.setdefault("created_at", row["created_at"])
+        data.setdefault("modified_at", row["updated_at"])
+        return data
+
+    def get_latest_blueprint(self, project_id: str) -> dict[str, Any] | None:
+        row = self.query_one(
+            "SELECT id FROM blueprints WHERE project_id = ? ORDER BY version DESC, updated_at DESC LIMIT 1",
+            (project_id,),
+        )
+        return self.get_blueprint(row["id"]) if row else None
+
+    def list_blueprints(self, project_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.query(
+            "SELECT id FROM blueprints WHERE project_id = ? ORDER BY version DESC, updated_at DESC LIMIT ?",
+            (project_id, limit),
+        )
+        return [bp for r in rows if (bp := self.get_blueprint(r["id"]))]
+
+    def list_blueprint_summaries(self, project_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for bp in self.list_blueprints(project_id, limit=limit):
+            out.append(
+                {
+                    "blueprint_id": bp["blueprint_id"],
+                    "version": bp["version"],
+                    "status": bp.get("status", "validated"),
+                    "construction_mode": bp.get("construction_mode", "exact"),
+                    "dimensions": bp.get("dimensions"),
+                    "block_count": bp.get("block_count", 0),
+                    "design_hash": bp.get("design_hash"),
+                    "created_at": bp.get("created_at"),
+                    "modified_at": bp.get("modified_at"),
+                    "approved_at": bp.get("approved_at"),
+                }
+            )
+        return out
+
+    # ---- terrain surveys ---------------------------------------------------
+    def get_terrain_survey(self, project_id: str) -> dict[str, Any] | None:
+        from .util import loads
+
+        row = self.query_one("SELECT * FROM terrain_surveys WHERE project_id = ?", (project_id,))
+        if not row:
+            return None
+        data = loads(row["data_json"], {})
+        data["project_id"] = project_id
+        data["updated_at"] = row["updated_at"]
+        return data
+
+    def save_terrain_survey(self, project_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        now = now_iso()
+        stored = {**data, "project_id": project_id, "updated_at": now}
+        self.execute(
+            "INSERT INTO terrain_surveys (project_id, data_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(project_id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at",
+            (project_id, dumps(stored), now),
+        )
+        return stored
+
+    # ---- material checklist progress ---------------------------------------
+    def get_checklist_progress(self, project_id: str) -> dict[str, int]:
+        rows = self.query(
+            "SELECT material_id, gathered FROM material_checklist_progress WHERE project_id = ?",
+            (project_id,),
+        )
+        return {str(r["material_id"]): int(r["gathered"] or 0) for r in rows}
+
+    def set_checklist_progress(self, project_id: str, material_id: str, gathered: int) -> None:
+        now = now_iso()
+        if int(gathered) <= 0:
+            self.execute(
+                "DELETE FROM material_checklist_progress WHERE project_id = ? AND material_id = ?",
+                (project_id, material_id),
+            )
+            return
+        self.execute(
+            "INSERT INTO material_checklist_progress (project_id, material_id, gathered, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(project_id, material_id) DO UPDATE SET gathered = excluded.gathered, updated_at = excluded.updated_at",
+            (project_id, material_id, int(gathered), now),
+        )
+
+    def reset_checklist_progress(self, project_id: str) -> None:
+        self.execute("DELETE FROM material_checklist_progress WHERE project_id = ?", (project_id,))
+
+    def prune_checklist_progress(self, project_id: str, required_by_material: dict[str, int]) -> None:
+        """Drop progress for removed materials and clamp counts above the new requirement."""
+        rows = self.query(
+            "SELECT material_id, gathered FROM material_checklist_progress WHERE project_id = ?",
+            (project_id,),
+        )
+        for row in rows:
+            mid = str(row["material_id"])
+            if mid not in required_by_material:
+                self.execute(
+                    "DELETE FROM material_checklist_progress WHERE project_id = ? AND material_id = ?",
+                    (project_id, mid),
+                )
+                continue
+            required = int(required_by_material[mid])
+            if int(row["gathered"] or 0) > required:
+                self.set_checklist_progress(project_id, mid, required)
 
     # ---- settings ----------------------------------------------------------
     def get_setting(self, key: str, default: Any = None) -> Any:

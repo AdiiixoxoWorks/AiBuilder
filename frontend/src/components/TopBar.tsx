@@ -4,6 +4,7 @@ import { Badge, StatusDot } from '../ui';
 
 const VIEW_TITLES: Record<string, { title: string; kicker: string }> = {
   dashboard: { title: 'Dashboard', kicker: 'Mission control' },
+  blueprint: { title: 'Blueprint & Terrain', kicker: 'Voxel design, editing, materials & survey' },
   new: { title: 'New Build', kicker: 'Design brief & references' },
   projects: { title: 'Projects', kicker: 'Persistent builds' },
   plans: { title: 'Saved Plans', kicker: 'Review & approvals' },

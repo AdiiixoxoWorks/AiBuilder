@@ -507,7 +507,7 @@ function MaterialsPanel({ detail, controller, onRefreshAll, onError, onToast, se
           <div className="space-y-2 text-xs leading-relaxed text-ink-200">
             <p className="font-medium text-white">No material gathering is required in Creative mode.</p>
             <p>The controller opens the Creative inventory with E, clicks the search box, types each palette item, assigns it to its hotbar slot and selects it. Both inventory points must be calibrated on a fresh screenshot before Start.</p>
-            <p>Every placement is a single guided click: you aim at the target block in Minecraft and approve the placement. The controller then right-clicks once, releases the mouse, captures a new screenshot and checks for visible change near the crosshair. It does not auto-aim at 3D targets.</p>
+            <p>Every placement is a single guided click: you aim at the target block in Minecraft and approve the placement. The controller then right-clicks once, releases the mouse, captures a new screenshot and checks for visible change near the crosshair. Or turn on Auto-build in the job panel (experimental): enter your player pose and mouse scale, and the app walks the footprint edge, aims and places with one approval.</p>
             <p>To correct a misplaced block the job placed itself, the controller proposes a removal with separate approval. It never removes existing structures without explicit approval.</p>
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5">

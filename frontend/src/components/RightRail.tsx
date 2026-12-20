@@ -24,7 +24,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { del, formatDateTime, formatTime, patch, post, relativeTime } from '../api';
+import { del, formatDateTime, formatTime, patch, post, put, relativeTime } from '../api';
 import { Badge, ErrorBanner, KV, Panel, RiskBadge, Spinner, StateBadge, StatusDot } from '../ui';
 
 function ApprovalCard({ ap, controller, detail, onRefreshAll, onOpenPlan, onPause, onError, onToast, busy, setBusy }: any) {
@@ -89,11 +89,11 @@ function ApprovalCard({ ap, controller, detail, onRefreshAll, onOpenPlan, onPaus
             <Badge tone="muted">{ap.reversibility}</Badge>
           </div>
           <div className="space-y-2 text-[11px] leading-relaxed">
-            <div><div className="label mb-0.5">Proposed action</div><div className="text-ink-100">{ap.proposed_action}</div></div>
+            <div><div className="label mb-0.5">Proposed action</div><div className="whitespace-pre-line text-ink-100">{ap.proposed_action}</div></div>
             <div><div className="label mb-0.5">Reason</div><div className="text-ink-200">{ap.reason}</div></div>
             <div><div className="label mb-0.5">Expected outcome</div><div className="text-ink-200">{ap.expected_outcome}</div></div>
             <div className="grid grid-cols-2 gap-2">
-              <div><div className="label mb-0.5">Location</div><div className="text-ink-200">{ap.location || 'Unknown'}</div></div>
+              <div><div className="label mb-0.5">Location</div><div className="whitespace-pre-line text-ink-200">{ap.location || 'Unknown'}</div></div>
               <div><div className="label mb-0.5">Scope</div><div className="text-ink-200">{ap.scope || 'One bounded action'}</div></div>
             </div>
             <div><div className="label mb-0.5">Risk / reversibility</div><div className="text-ink-200">{ap.risk_level} risk · {ap.reversibility}</div></div>
@@ -129,6 +129,94 @@ function ApprovalCard({ ap, controller, detail, onRefreshAll, onOpenPlan, onPaus
         </div>
       )}
     </article>
+  );
+}
+
+function AutoBuildPanel({ controller, onRefreshAll, onToast }: any) {
+  const saved = controller?.auto_build || {};
+  const [enabled, setEnabled] = useState(false);
+  const [form, setForm] = useState({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, degrees_per_pixel: 0.15 });
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (loaded || saved.enabled === undefined) return;
+    setEnabled(!!saved.enabled);
+    setForm({
+      x: Number(saved.x ?? 0),
+      y: Number(saved.y ?? 0),
+      z: Number(saved.z ?? 0),
+      yaw: Number(saved.yaw ?? 0),
+      pitch: Number(saved.pitch ?? 0),
+      degrees_per_pixel: Number(saved.degrees_per_pixel ?? 0.15),
+    });
+    setLoaded(true);
+  }, [saved, loaded]);
+
+  const setField = (key: string, value: string) => {
+    const n = Number(value);
+    setForm((old) => ({ ...old, [key]: Number.isFinite(n) ? n : 0 }));
+  };
+
+  const save = async () => {
+    setErr('');
+    setBusy(true);
+    try {
+      await put('/settings/auto-build', { enabled, ...form });
+      onToast?.(enabled ? 'Auto-build saved. Enter your current player pose before you start or resume.' : 'Auto-build turned off.');
+      await onRefreshAll();
+    } catch (e: any) {
+      setErr(e?.message || 'Could not save auto-build settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel kicker="Auto-build (experimental)" title="Move player & place all blocks" icon={<MoveUp size={15} className="text-mcb-400" />} bodyClass="space-y-2.5 p-3">
+      <label className="flex cursor-pointer items-start gap-2 text-xs leading-relaxed text-ink-100">
+        <input type="checkbox" className="mt-0.5 accent-mcb-500" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <span>Auto-build: walk my character along the footprint edge and place every planned block. One approval covers the run.</span>
+      </label>
+      <button className="btn btn-sm w-full" onClick={() => setOpen((v) => !v)}>
+        {open ? 'Hide' : 'Show'} start pose {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+      </button>
+      {open && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-3 gap-1.5">
+            {(['x', 'y', 'z'] as const).map((k) => (
+              <label key={k} className="block">
+                <span className="label mb-1 block">{k.toUpperCase()} (feet)</span>
+                <input type="number" step="0.5" className="input py-1.5 text-xs" value={form[k]} onChange={(e) => setField(k, e.target.value)} />
+              </label>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <label className="block">
+              <span className="label mb-1 block">Yaw °</span>
+              <input type="number" step="15" className="input py-1.5 text-xs" value={form.yaw} onChange={(e) => setField('yaw', e.target.value)} />
+            </label>
+            <label className="block">
+              <span className="label mb-1 block">Pitch °</span>
+              <input type="number" step="5" className="input py-1.5 text-xs" value={form.pitch} onChange={(e) => setField('pitch', e.target.value)} />
+            </label>
+            <label className="block">
+              <span className="label mb-1 block">Mouse °/px</span>
+              <input type="number" step="0.01" className="input py-1.5 text-xs" value={form.degrees_per_pixel} onChange={(e) => setField('degrees_per_pixel', e.target.value)} />
+            </label>
+          </div>
+          <div className="rounded-lg border border-ink-700 bg-ink-900/60 px-2.5 py-2 text-[11px] leading-relaxed text-ink-300">
+            Stand on flat ground one block outside the build footprint, facing the build. Read X, Y, Z from Minecraft (turn on Show Coordinates in world settings). Y is your feet level. Yaw: 0 = south (+Z), 90 = west (−X), −90 = east (+X), 180 = north (−Z). Mouse scale: 0.15 at default sensitivity. The app estimates your position from its own moves, so check the first blocks. Pause and update the pose if you move the character yourself.
+          </div>
+        </div>
+      )}
+      {err && <ErrorBanner message={err} onDismiss={() => setErr('')} />}
+      <button className="btn btn-sm w-full" onClick={save} disabled={busy}>
+        {busy ? <Spinner /> : <Check size={13} />} Save auto-build
+      </button>
+    </Panel>
   );
 }
 
@@ -263,6 +351,7 @@ export function RightRail({
 
   return (
     <div className="space-y-4">
+      <AutoBuildPanel controller={controller} onRefreshAll={onRefreshAll} onToast={onToast} />
       {/* Controls */}
       <Panel kicker="Automation" title="Job controls" icon={<Gauge size={15} className="text-mcb-400" />} bodyClass="space-y-3 p-3">
         <div className="flex items-center justify-between gap-2">

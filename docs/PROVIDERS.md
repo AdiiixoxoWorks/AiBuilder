@@ -1,6 +1,6 @@
 # AI providers
 
-The app works fully offline with the default **Mock (local rules)** provider. External providers are optional and are only called when you select them and press a button that needs them (generate plan, revise, chat, suggestions, provider test, inventory observation).
+The default AI provider is **NVIDIA NIM** using the free-endpoint vision model `nvidia/nemotron-3.5-super-vl-120b-a12b`. It requires an NVIDIA API key and internet access; create a free-tier key at <https://build.nvidia.com/settings> and add it on the AI Providers page. If no key is configured, cloud AI requests will not work until you add one. Mock (local rules) remains available for offline demos and tests.
 
 ## Provider comparison
 
@@ -25,7 +25,7 @@ The app works fully offline with the default **Mock (local rules)** provider. Ex
 - Base URL: `https://integrate.api.nvidia.com/v1` (OpenAI-compatible chat completions).
 - **This is a hosted cloud API, not offline.** It needs an internet connection. For offline use, choose **Ollama (local)** or **Mock (local rules)**.
 - Get a free API key at <https://build.nvidia.com/settings> (no credit card; free trial tier with rate limits and NVIDIA's trial terms). Then set `NVIDIA_API_KEY` in the environment or paste the key on the **AI Providers** page (stored in the macOS Keychain under service `MinecraftBuilderAI`).
-- Select **NVIDIA NIM (build.nvidia.com)**, choose a model, save, then press **Test connection**.
+- The default model is `nvidia/nemotron-3.5-super-vl-120b-a12b`, listed by NVIDIA as a free endpoint and capable of vision. Add your key, then press **Test connection**. NVIDIA's free endpoint availability, rate limits, and terms can change.
 - Model list (checked 2026-12-17 from `integrate.api.nvidia.com/v1/models`): `nvidia/nemotron-3.5-super-vl-120b-a12b` (vision), `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-lightning-30b-a3b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, `moonshotai/kimi-k3.1-pro`, `qwen/qwen4-35b-a3b`, `google/gemma-3-12b-it`, `stepfun-ai/step-5-preview`, `poolside/laguna-xs-2.1`. Free endpoints and availability can change on build.nvidia.com.
 - **Vision:** enable **Model supports image input** only for vision-capable models (for example `nvidia/nemotron-3.5-super-vl-120b-a12b`). External image sharing is still off by default and must be enabled separately before any screenshot or reference image is sent.
 - JSON mode: this provider does not send `response_format`, because not every NIM model accepts it. The app parses the JSON object from the model's text reply.
@@ -67,3 +67,18 @@ If a provider call fails (timeout, HTTP error, bad JSON, missing key), the app r
 ## Testing a provider
 
 `POST /api/v1/providers/test` (or **Test provider** in the UI) sends a minimal request. Results are shown in the UI and logged with latency and status. The test result is cleared when provider settings change.
+
+### Blueprint proposal use
+
+The Blueprint & Terrain page can optionally ask the active provider for a structured design proposal (`use_ai: true`). The provider must be configured and reachable; with no key the request fails with `provider_not_configured` and no blueprint is created. Provider rate limits return `429 provider_rate_limited`. Model JSON is parsed and validated by code; malformed or out-of-bounds proposals return `blueprint_ai_invalid`. Images are sent only when the provider supports vision and external image sharing is enabled.
+
+### Manual live NVIDIA test
+
+With a real key available in the environment (never committed):
+
+```bash
+cd backend
+RUN_NVIDIA_LIVE=1 NVIDIA_API_KEY=your_key_here ../.venv/bin/python -m pytest tests/test_nvidia_live_manual.py -q -s
+```
+
+This makes a small real chat request and a blueprint proposal request against `https://integrate.api.nvidia.com/v1` with `nvidia/nemotron-3.5-super-vl-120b-a12b` (override with `NVIDIA_MODEL`). The test is skipped in normal runs. It was **not run** during the 2026-12-20 session because no key was available.

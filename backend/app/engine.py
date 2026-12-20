@@ -5,6 +5,8 @@ validated ActionProposal objects stored in an approved plan.
 """
 from __future__ import annotations
 
+import math
+import re
 import threading
 import time
 import traceback
@@ -24,6 +26,35 @@ from .automation.base import (
 )
 from .automation.controller import InputController
 from .imaging import changed_fraction, coarsened_signature, difference_score, save_jpeg, sha256_bytes, signature_diff
+_LEGACY_BATCH_TARGET = re.compile(
+    r"^Blueprint v\d+ layer y=-?\d+ \S+: place (\d+) × (.+?) at world targets: (.+)$", re.S
+)
+_LEGACY_SINGLE_TARGET = re.compile(
+    r"^World X=\s*(-?\d+), Y=\s*(-?\d+), Z=\s*(-?\d+) — place (.+?) \(.+?, layer y=-?\d+, blueprint v\d+\)$", re.S
+)
+
+
+def readable_target_hint(text: str | None) -> str:
+    """Show placement targets as short Minecraft-style X, Y, Z lines."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    single = _LEGACY_SINGLE_TARGET.match(raw)
+    if single:
+        return f"Place {single.group(4)} at X: {single.group(1)}, Y: {single.group(2)}, Z: {single.group(3)}"
+    batch = _LEGACY_BATCH_TARGET.match(raw)
+    if batch:
+        coords = []
+        for item in batch.group(3).split(";"):
+            item = item.strip()
+            if item:
+                coords.append(re.sub(r"\b([XYZ])=\s*(-?\d+)", r"\1: \2", item))
+        if coords:
+            return f"Place {batch.group(1)} × {batch.group(2)} at:\n" + "\n".join(coords)
+    return re.sub(r"\b([XYZ])=\s*(-?\d+)", r"\1: \2", raw)
+
+
+from . import autobuild
 from .models import (
     ActionProposal,
     Approval,
@@ -62,6 +93,15 @@ DEFAULT_GENERAL = {
     "selected_game_app": None,
 }
 MOVE_KEYS = {"forward": "w", "back": "s", "left": "a", "right": "d", "ascend": "space", "descend": "shift"}
+DEFAULT_AUTO_BUILD = {
+    "enabled": False,
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0,
+    "yaw": 0.0,
+    "pitch": 0.0,
+    "degrees_per_pixel": 0.15,
+}
 
 
 class EngineError(Exception):
@@ -165,6 +205,32 @@ class Engine:
                 out[name] = None
         return out
 
+    def auto_build_config(self) -> dict[str, Any]:
+        stored = self.db.get_setting("auto_build", {}) or {}
+        out = dict(DEFAULT_AUTO_BUILD)
+        try:
+            out["enabled"] = bool(stored.get("enabled", False))
+        except Exception:
+            out["enabled"] = False
+        for key in ("x", "y", "z", "yaw", "pitch", "degrees_per_pixel"):
+            try:
+                out[key] = float(stored.get(key, DEFAULT_AUTO_BUILD[key]))
+            except (TypeError, ValueError):
+                out[key] = DEFAULT_AUTO_BUILD[key]
+        out["degrees_per_pixel"] = max(0.01, min(5.0, out["degrees_per_pixel"]))
+        return out
+
+    def set_auto_build_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(DEFAULT_AUTO_BUILD)
+        merged.update({k: cfg[k] for k in DEFAULT_AUTO_BUILD if k in cfg})
+        merged["enabled"] = bool(merged.get("enabled"))
+        for key in ("x", "y", "z", "yaw", "pitch", "degrees_per_pixel"):
+            merged[key] = float(merged[key])
+        merged["degrees_per_pixel"] = max(0.01, min(5.0, merged["degrees_per_pixel"]))
+        self.db.set_setting("auto_build", merged)
+        self._publish()
+        return merged
+
     def _log(self, message: str, *, level: str = "info", category: str = "system", project_id: str | None = None, job_id: str | None = None, data: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.hub.log(message, level=level, category=category, project_id=project_id, job_id=job_id, data=data)
 
@@ -247,6 +313,8 @@ class Engine:
                 "hotkey": self.hotkey_status,
                 "backend": self.backend.describe(),
                 "calibration": self.calibration_public(),
+                "capture_target": self.capture_target(),
+                "auto_build": self.auto_build_config(),
                 "last_screenshot_id": self._last_screenshot_id,
                 "last_screenshot_at": self._last_screenshot_at,
             }
@@ -343,9 +411,50 @@ class Engine:
             time.sleep(0.1)
 
     # ------------------------------------------------------------- screenshot
-    def _capture(self, project_id: str | None, job_id: str | None, label: str, *, log: bool = True) -> tuple[dict[str, Any], Image.Image]:
+    def capture_target(self) -> dict[str, Any] | None:
+        raw = self.db.get_setting("capture_target", None)
+        if isinstance(raw, dict) and raw.get("window_id"):
+            return raw
+        return None
+
+    def list_capture_windows(self) -> list[dict[str, Any]]:
+        if not hasattr(self.backend, "list_capture_windows"):
+            return []
         try:
-            img = self.backend.capture()
+            return list(self.backend.list_capture_windows(getattr(self.config, "game_app_names", ("Minecraft", "Blockintosh", "wine"))))
+        except Exception:
+            return []
+
+    def set_capture_target(self, window_id: int | None) -> dict[str, Any] | None:
+        if window_id is None:
+            self.db.set_setting("capture_target", None)
+            return None
+        match = next((w for w in self.list_capture_windows() if int(w.get("window_id", 0)) == int(window_id)), None)
+        if match is None:
+            raise EngineError(
+                "That window is no longer open. Pick a window again before capture.",
+                status=404,
+                code="capture_window_missing",
+            )
+        target = {
+            "window_id": int(match["window_id"]),
+            "app": str(match.get("app") or ""),
+            "title": str(match.get("title") or ""),
+        }
+        self.db.set_setting("capture_target", target)
+        return target
+
+    def _capture(self, project_id: str | None, job_id: str | None, label: str, *, log: bool = True, window_id: int | None = None) -> tuple[dict[str, Any], Image.Image]:
+        target_window = window_id
+        if target_window is None and hasattr(self.backend, "capture_window"):
+            saved = self.capture_target()
+            if saved:
+                target_window = int(saved["window_id"])
+        try:
+            if target_window is not None and hasattr(self.backend, "capture_window"):
+                img = self.backend.capture_window(int(target_window))
+            else:
+                img = self.backend.capture()
         except (PermissionMissingError, ScreenCaptureError) as exc:
             raise
         except Exception as exc:
@@ -471,6 +580,33 @@ class Engine:
                 time.sleep(0.15)
         return self.recovery_info(job_id)
 
+    def capture_now(self, project_id: str | None = None, *, window_id: int | None = None, purpose: str = "capture") -> dict[str, Any]:
+        """Capture the selected window directly, or wait for game focus when no window is selected."""
+        with self._lock:
+            if self.state == "stopped":
+                raise EngineError("Emergency stop is latched. Reset the stop before capturing a fresh view.", status=409, code="estop_latched")
+            if self.state in ("running", "waiting_approval"):
+                raise EngineError("A job is active and captures its own screenshots.", status=409, code="busy")
+        if project_id:
+            self._require_project(project_id)
+        if window_id is not None:
+            self.set_capture_target(window_id)
+        target = self.capture_target()
+        try:
+            if target is not None and hasattr(self.backend, "capture_window"):
+                meta, _img = self._capture(project_id, self.job_id, purpose, log=True, window_id=int(target["window_id"]))
+            else:
+                meta, _img = self.capture_after_focus(project_id, purpose)
+        except PermissionMissingError as exc:
+            raise EngineError(str(exc), status=409, code="permission_required") from exc
+        except ScreenCaptureError as exc:
+            message = str(exc)
+            if target is not None:
+                message += " Pick the window again in the calibration overlay."
+            raise EngineError(message, status=409, code="screenshot_failed") from exc
+        self._publish()
+        return meta
+
     def refresh_screenshot(self, project_id: str | None = None, *, log: bool = True) -> dict[str, Any]:
         if self.state in ("running", "waiting_approval"):
             raise EngineError("Refresh is handled automatically while a job is active.", status=409, code="busy")
@@ -522,10 +658,12 @@ class Engine:
         assert action is not None
         t = action.action_type
         p = action.parameters
+        raw_target = step.target_hint or action.target_hint or ""
+        display_target = readable_target_hint(raw_target)
         if t == "place_at_crosshair":
             item = str(p.get("expected_item", "block")).replace("minecraft:", "").replace("_", " ")
             title = f"Aim & place: {item}"
-            proposed = step.target_hint or action.description or f"Place one {item} at the crosshair."
+            proposed = display_target or action.description or f"Place one {item} at the crosshair."
         elif t == "remove_at_crosshair":
             title = "Remove block at crosshair"
             proposed = action.description or "Remove the block under the crosshair (normal left-click hold)."
@@ -537,6 +675,19 @@ class Engine:
             proposed = action.description or step.title
         kind = validation.approval_kind if validation.approval_kind in ("aim", "action") else "action"
         scope = f"Step '{step.title}' — iteration {repeat_index + 1} of {repeat_total}. " + action.scope
+        attestation = validation.attestation_required
+        if attestation and raw_target and display_target and display_target != raw_target:
+            attestation = attestation.replace(raw_target, display_target)
+        batch_repeat = t == "place_at_crosshair" and validation.approval_kind == "aim" and repeat_total > 1
+        if batch_repeat:
+            remaining = repeat_total - repeat_index - 1
+            scope = (
+                f"Step '{step.title}' — all {repeat_total - repeat_index} remaining placements. "
+                f"This approval covers the remaining {remaining} placement(s) in this step unless a verification check fails. "
+                + action.scope
+            )
+            if attestation:
+                attestation = attestation + f" This approval also covers the remaining {remaining} placement(s) in this step until a check fails."
         return self._approval_model(
             project_id=plan.project_id,
             job_id=job["id"],
@@ -547,12 +698,12 @@ class Engine:
             proposed_action=proposed,
             reason=validation.approval_reason,
             expected_outcome=action.expected_result or action.expected_outcome or step.description,
-            location=action.location_hint or (step.target_hint or "Crosshair target, visible game window"),
+            location=action.location_hint or (display_target or "Crosshair target, visible game window"),
             risk_level=validation.risk_level,  # type: ignore[arg-type]
             reversibility=action.reversibility,
             scope=scope,
             changes_design=action.changes_design,
-            attestation_required=validation.attestation_required,
+            attestation_required=attestation,
         )
 
     def _view_change_approval(self, job: dict[str, Any], plan: Plan, detail: str) -> Approval:
@@ -727,6 +878,16 @@ class Engine:
             raise EngineError("The plan must be approved before automation can start.", status=409, code="plan_not_approved")
         if plan.mode != project["mode"]:
             raise EngineError("Project mode changed after the plan was generated. Regenerate or revise the plan.", status=409, code="mode_mismatch")
+        if plan.blueprint_id:
+            latest_bp = self.db.get_latest_blueprint(project_id)
+            if not latest_bp or latest_bp.get("blueprint_id") != plan.blueprint_id or latest_bp.get("design_hash") != plan.blueprint_hash:
+                raise EngineError(
+                    "The voxel blueprint changed after this plan was approved. Review and approve the blueprint again before starting.",
+                    status=409,
+                    code="blueprint_stale",
+                )
+            if latest_bp.get("validation_errors"):
+                raise EngineError("The blueprint has validation errors. Fix them before starting.", status=409, code="blueprint_invalid")
         if plan.mode == "survival":
             if not plan.materials_ready:
                 raise EngineError(
@@ -756,6 +917,16 @@ class Engine:
                 if self.state == "paused" and self.job_id:
                     raise EngineError("A paused job exists. Resume it or reset it before starting a new job.", status=409, code="job_paused")
             self._permission_gate()
+            auto_cfg = self.auto_build_config()
+            auto_enabled = bool(auto_cfg.get("enabled"))
+            if auto_enabled:
+                auto_bp = self.db.get_latest_blueprint(project_id)
+                if not auto_bp or not auto_bp.get("blocks"):
+                    raise EngineError(
+                        "Auto-build needs a validated blueprint with blocks. Generate a blueprint or turn auto-build off.",
+                        status=409,
+                        code="auto_build_needs_blueprint",
+                    )
 
             exec_steps = self._executable_steps(plan)
             first = next((i for i, s in enumerate(exec_steps) if s.status != "completed"), None)
@@ -802,6 +973,30 @@ class Engine:
             job["verified_hotbar_item"] = None
             job["manual_since_pause"] = False
             job["recovered_from_checkpoint"] = False
+            job["auto_build_enabled"] = auto_enabled
+            job["auto_approved"] = False
+            job["auto_degrees_per_pixel"] = float(auto_cfg.get("degrees_per_pixel", 0.15))
+            job["auto_pose"] = (
+                {
+                    "x": float(auto_cfg["x"]),
+                    "y": float(auto_cfg["y"]),
+                    "z": float(auto_cfg["z"]),
+                    "yaw": float(auto_cfg["yaw"]),
+                    "pitch": float(auto_cfg["pitch"]),
+                }
+                if auto_enabled
+                else None
+            )
+            job["auto_last_target"] = None
+            if auto_enabled:
+                seeded: list[list[int]] = []
+                for done_step in exec_steps[:first]:
+                    if done_step.action is not None and done_step.action.action_type == "place_at_crosshair":
+                        for coord in autobuild.parse_target_coords(done_step.target_hint or done_step.action.target_hint):
+                            seeded.append([coord[0], coord[1], coord[2]])
+                job["auto_placed"] = seeded
+            else:
+                job["auto_placed"] = []
             self.db.save_job(job)
             with self._lock:
                 self._stop_event = threading.Event()
@@ -832,6 +1027,16 @@ class Engine:
                 job_id=job["id"],
                 data={"job_id": job["id"], "plan_id": plan.id, "total_actions": total_actions, "backend": self.backend.name, "simulated": self.backend.simulated},
             )
+            if auto_enabled:
+                self._log(
+                    f"Auto-build is ON: start pose X: {float(auto_cfg['x']):.1f}, Y: {float(auto_cfg['y']):.1f}, Z: {float(auto_cfg['z']):.1f}, "
+                    f"yaw {float(auto_cfg['yaw']):.0f}°, mouse scale {float(auto_cfg['degrees_per_pixel']):.2f}°/px. The job asks once for approval, then walks and places by itself.",
+                    level="info",
+                    category="command",
+                    project_id=project_id,
+                    job_id=job["id"],
+                    data={"auto_build": True, "pose": job.get("auto_pose")},
+                )
             self._thread = threading.Thread(target=self._worker, args=(job["id"], plan.id, project_id, False), name=f"mcb-worker-{job['id']}", daemon=True)
             self._worker_alive = True
             self._thread.start()
@@ -856,6 +1061,9 @@ class Engine:
                 job["updated_at"] = now_iso()
                 if manual:
                     job["manual_since_pause"] = True
+                if job.get("auto_build_enabled"):
+                    # Any pause ends the auto-build approval; resuming asks again.
+                    job["auto_approved"] = False
                 job["current_task"] = f"Paused: {self.pause_reason}"
                 self.db.save_job(job)
             project_id, job_id = self.project_id, self.job_id
@@ -959,6 +1167,17 @@ class Engine:
                 self._pause_sig = None
                 self._browser_absent_since = None
                 self._manual_stop_event.set()
+                if job.get("auto_build_enabled"):
+                    cfg = self.auto_build_config()
+                    job["auto_pose"] = {
+                        "x": float(cfg["x"]),
+                        "y": float(cfg["y"]),
+                        "z": float(cfg["z"]),
+                        "yaw": float(cfg["yaw"]),
+                        "pitch": float(cfg["pitch"]),
+                    }
+                    job["auto_degrees_per_pixel"] = float(cfg.get("degrees_per_pixel", 0.15))
+                    job["auto_approved"] = False
                 job["status"] = "running"
                 job["pause_reason"] = ""
                 job["manual_since_pause"] = False
@@ -1202,8 +1421,10 @@ class Engine:
         self._maybe_scene_confirmation(job, plan, pre_img)
 
         # Validate before approvals or input.
+        auto_place = bool(job.get("auto_build_enabled")) and step.action.action_type == "place_at_crosshair"
+        validate_target = step.action.model_copy(update={"guided_aim": False}) if auto_place else step.action
         validation = validate_action(
-            step.action,
+            validate_target,
             plan.mode,
             calibration=self._calibration(),
             verified_hotbar_slot=job.get("verified_hotbar_slot"),
@@ -1213,11 +1434,59 @@ class Engine:
             raise HelpPause("Action rejected by safety validation: " + "; ".join(validation.errors))
         assert validation.action is not None
         action = validation.action
-        # Keep a copy of the approved/validated action in the plan when params are normalized.
-        step.action = action
+        if not auto_place:
+            # Keep a copy of the approved/validated action in the plan when params are normalized.
+            # Auto-build keeps the approved plan unchanged so its fingerprint stays valid.
+            step.action = action
 
         needs_approval = bool(validation.requires_approval)
-        if needs_approval:
+        batch_steps = list(job.get("batch_approved_steps") or [])
+        batch_covered = (
+            needs_approval
+            and action.action_type == "place_at_crosshair"
+            and validation.approval_kind == "aim"
+            and step.id in batch_steps
+        )
+        auto_place = auto_place and action.action_type == "place_at_crosshair"
+        auto_needs_approval = auto_place and not job.get("auto_approved")
+        if auto_needs_approval:
+            approval = self._auto_build_approval(job, plan, step, validation, repeat_index, repeat_total)
+            self._last_proposed = {"action": action.model_dump(), "step_id": step.id, "repeat_index": repeat_index}
+            self._log(
+                f"Auto-build approval requested for '{step.title}'.",
+                level="info",
+                category="action",
+                project_id=project_id,
+                job_id=job_id,
+                data={"action_id": action.action_id, "action_type": action.action_type, "risk": validation.risk_level, "repeat_index": repeat_index, "repeat_total": repeat_total, "auto_build": True},
+            )
+            self._request_approval(approval, job)
+            job["auto_approved"] = True
+            expected_slot = action.parameters.get("expected_slot")
+            if expected_slot is not None:
+                job["verified_hotbar_slot"] = int(expected_slot)
+                job["verified_hotbar_item"] = action.parameters.get("expected_item")
+                job["hotbar_verification"] = "user_attestation"
+            job["updated_at"] = now_iso()
+            self.db.save_job(job)
+            self._log(
+                "Auto-build approved. It will move the character and place all remaining blocks until a check fails, you pause, or you stop.",
+                level="success",
+                category="approval",
+                project_id=project_id,
+                job_id=job_id,
+            )
+            # User approved in the browser. Wait for them to switch back to Minecraft before any input.
+            self._wait_for_game_focus(FOCUS_WAIT_SECONDS, "after approval")
+            self._check_interrupt()
+            self._ensure_game_focused_now()
+            # Fresh pre-action screenshot after approval wait, in case the world changed.
+            try:
+                pre_meta, pre_img = self._capture(project_id, job_id, "pre-approved")
+            except (PermissionMissingError, ScreenCaptureError) as exc:
+                raise HelpPause(f"Screenshot failed after approval: {exc}") from exc
+            self._maybe_scene_confirmation(job, plan, pre_img, check=True)
+        elif needs_approval and not batch_covered and not auto_place:
             approval = self._action_approval(job, plan, step, validation, repeat_index, repeat_total)
             self._last_proposed = {"action": action.model_dump(), "step_id": step.id, "repeat_index": repeat_index}
             self._log(
@@ -1229,6 +1498,19 @@ class Engine:
                 data={"action_id": action.action_id, "action_type": action.action_type, "risk": validation.risk_level, "repeat_index": repeat_index, "repeat_total": repeat_total},
             )
             self._request_approval(approval, job)
+            if action.action_type == "place_at_crosshair" and validation.approval_kind == "aim" and repeat_total > repeat_index + 1:
+                if step.id not in batch_steps:
+                    batch_steps.append(step.id)
+                job["batch_approved_steps"] = batch_steps
+                self._log(
+                    f"Approval covers the remaining {repeat_total - repeat_index - 1} placement(s) in '{step.title}'. The job will continue until the step completes or a check fails.",
+                    level="info",
+                    category="approval",
+                    project_id=project_id,
+                    job_id=job_id,
+                )
+                job["updated_at"] = now_iso()
+                self.db.save_job(job)
             # User approved in the browser. Wait for them to switch back to Minecraft before any input.
             self._wait_for_game_focus(FOCUS_WAIT_SECONDS, "after approval")
             self._check_interrupt()
@@ -1258,12 +1540,12 @@ class Engine:
             # Approval was consumed; never reuse it.
         else:
             self._log(
-                f"Executing routine step: {step.title}",
+                f"Executing routine step: {step.title}" + (" (covered by the batch approval for this step)" if batch_covered else " (covered by the auto-build approval)" if auto_place else ""),
                 level="info",
                 category="action",
                 project_id=project_id,
                 job_id=job_id,
-                data={"action_id": action.action_id, "action_type": action.action_type, "risk": validation.risk_level},
+                data={"action_id": action.action_id, "action_type": action.action_type, "risk": validation.risk_level, "batch_approved": batch_covered},
             )
 
         self._check_interrupt()
@@ -1271,7 +1553,10 @@ class Engine:
         executed_ok = False
         exec_error: Exception | None = None
         try:
-            self._execute_primitives(action, self._calibration())
+            if auto_place:
+                self._execute_auto_placement(job, step, action, repeat_index, plan)
+            else:
+                self._execute_primitives(action, self._calibration())
             executed_ok = True
         except (EmergencyStopTriggered, AutomationPaused, FocusLostError, FailSafeTriggered) as exc:
             exec_error = exc
@@ -1292,6 +1577,15 @@ class Engine:
             if isinstance(exec_error, (EmergencyStopTriggered, AutomationPaused, FocusLostError, FailSafeTriggered)):
                 raise exec_error
             raise HelpPause(f"Input error: {exec_error}") from exec_error
+        if action.action_type == "look" and job.get("auto_build_enabled") and job.get("auto_pose"):
+            # Keep the estimated camera direction in step with inspection turns.
+            pose = dict(job["auto_pose"])
+            dpp = float(job.get("auto_degrees_per_pixel", 0.15))
+            pose["yaw"] = autobuild.wrap_angle(float(pose.get("yaw", 0.0)) + float(action.parameters.get("dx", 0)) * dpp)
+            pose["pitch"] = max(-90.0, min(90.0, float(pose.get("pitch", 0.0)) + float(action.parameters.get("dy", 0)) * dpp))
+            job["auto_pose"] = pose
+            job["updated_at"] = now_iso()
+            self.db.save_job(job)
 
         # New screenshot after release, then verify.
         self._check_interrupt()
@@ -1308,6 +1602,14 @@ class Engine:
         now = now_iso()
 
         if not verification["verified"]:
+            # A failed check cancels any batch approval for this step; the next try needs a fresh approval.
+            batch_steps = list(job.get("batch_approved_steps") or [])
+            if step.id in batch_steps:
+                job["batch_approved_steps"] = [sid for sid in batch_steps if sid != step.id]
+            if job.get("auto_build_enabled"):
+                # A failed check cancels the auto-build approval; the next try asks again.
+                job["auto_approved"] = False
+                job["auto_last_target"] = None
             attempt_key = f"{step.id}:{repeat_index}"
             self._attempts[attempt_key] = self._attempts.get(attempt_key, 0) + 1
             attempt = self._attempts[attempt_key]
@@ -1346,6 +1648,12 @@ class Engine:
         job["last_verified_action"] = label
         job["last_verification"] = verification
         self._last_verified_action = label
+        if auto_place and job.get("auto_last_target"):
+            placed_list = [list(p) for p in (job.get("auto_placed") or [])]
+            if job["auto_last_target"] not in placed_list:
+                placed_list.append(list(job["auto_last_target"]))
+            job["auto_placed"] = placed_list
+            job["auto_last_target"] = None
 
         if action.action_type == "creative_select_block":
             slot = int(action.parameters["hotbar_slot"])
@@ -1420,6 +1728,159 @@ class Engine:
             self._trigger_suggestion("placement_batch", project_id)
         self._publish()
 
+    # ----------------------------------------------------------- auto-build
+    def _auto_build_approval(self, job: dict[str, Any], plan: Plan, step: PlanStep, validation: ValidationResult, repeat_index: int, repeat_total: int) -> Approval:
+        action = validation.action
+        assert action is not None
+        item = str(action.parameters.get("expected_item", "block")).replace("minecraft:", "").replace("_", " ")
+        pose = job.get("auto_pose") or {}
+        try:
+            px, py, pz, yaw = float(pose.get("x", 0)), float(pose.get("y", 0)), float(pose.get("z", 0)), float(pose.get("yaw", 0))
+        except (TypeError, ValueError):
+            px = py = pz = yaw = 0.0
+        display_target = readable_target_hint(step.target_hint or action.target_hint) or step.title
+        dpp = float(job.get("auto_degrees_per_pixel", 0.15))
+        return self._approval_model(
+            project_id=plan.project_id,
+            job_id=job["id"],
+            step_id=step.id,
+            action_id=action.action_id,
+            kind="action",
+            title="Auto-build: move player and place all blocks",
+            proposed_action=(
+                "Auto-build walks the character along the outside edge of the blueprint footprint and places every planned block with normal W, mouse and right-click input. "
+                f"Start pose: X: {px:.1f}, Y: {py:.1f}, Z: {pz:.1f}, facing yaw {yaw:.0f}°. Mouse scale: {dpp:.2f}° per pixel. "
+                f"Next block ({item}):\n{display_target}"
+            ),
+            reason="Auto-build uses one approval for all remaining character moves and placements until a check fails, you pause, or you stop.",
+            expected_outcome="The character walks to reachable spots beside the footprint, aims at each planned block and right-clicks once. Each placement still needs a visible screenshot change; a failed check cancels this approval and asks again.",
+            location=f"Outside the blueprint footprint, starting at X: {px:.1f}, Y: {py:.1f}, Z: {pz:.1f}",
+            risk_level="medium",
+            reversibility="reversible if corrected by the job; removing existing blocks needs separate approval",
+            scope=f"All remaining auto-build placements from block {repeat_index + 1} of '{step.title}' to the end of the job.",
+            changes_design=False,
+            attestation_required=(
+                "I confirm Minecraft shows the player on flat ground outside the build footprint with the build in front, and the entered position, facing and mouse scale are correct. "
+                "I will check the first blocks because auto-build estimates the player position from its own moves after it starts."
+            ),
+        )
+
+    def _auto_sleep(self, seconds: float) -> None:
+        deadline = time.monotonic() + max(0.0, float(seconds))
+        while True:
+            self._check_interrupt()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(0.03, left))
+
+    def _auto_look(self, pose: dict[str, Any], delta_yaw: float, delta_pitch: float, dpp: float) -> None:
+        """Turn the camera with bounded relative mouse moves and track the estimated yaw and pitch."""
+        rem_x = int(round(float(delta_yaw) / dpp))
+        rem_y = int(round(float(delta_pitch) / dpp))
+        while rem_x or rem_y:
+            self._check_interrupt()
+            cx = max(-autobuild.LOOK_DX_LIMIT, min(autobuild.LOOK_DX_LIMIT, rem_x))
+            cy = max(-autobuild.LOOK_DY_LIMIT, min(autobuild.LOOK_DY_LIMIT, rem_y))
+            if cx == 0 and cy == 0:
+                return
+            self.controller.move_rel(cx, cy)
+            pose["yaw"] = round(autobuild.wrap_angle(float(pose.get("yaw", 0.0)) + cx * dpp), 3)
+            pose["pitch"] = round(max(-89.0, min(89.0, float(pose.get("pitch", 0.0)) + cy * dpp)), 3)
+            rem_x -= cx
+            rem_y -= cy
+            self._auto_sleep(0.03)
+
+    def _auto_walk_to(self, pose: dict[str, Any], wx: float, wz: float, dpp: float) -> None:
+        """Face a waypoint and hold W for the estimated walk time, then update the estimated position."""
+        dx = float(wx) - float(pose["x"])
+        dz = float(wz) - float(pose["z"])
+        dist = math.hypot(dx, dz)
+        if dist < 0.08:
+            return
+        want_yaw = autobuild.wrap_angle(math.degrees(math.atan2(-dx, dz)))
+        self._auto_look(pose, autobuild.wrap_angle(want_yaw - float(pose.get("yaw", 0.0))), -float(pose.get("pitch", 0.0)), dpp)
+        hold_total = int(round(dist * 1000.0 / autobuild.WALK_BLOCKS_PER_SECOND + autobuild.WALK_START_BONUS_MS))
+        hold_total = max(autobuild.MIN_HOLD_MS, hold_total)
+        chunks = max(1, int(math.ceil(hold_total / 950.0)))
+        per = min(autobuild.MAX_HOLD_MS, max(autobuild.MIN_HOLD_MS, int(round(hold_total / chunks))))
+        for _ in range(chunks):
+            self._check_interrupt()
+            self.controller.hold_key("w", per, guard=self._input_guard)
+            self._auto_sleep(0.06)
+        yaw_rad = math.radians(float(pose.get("yaw", 0.0)))
+        pose["x"] = round(float(pose["x"]) - math.sin(yaw_rad) * dist, 3)
+        pose["z"] = round(float(pose["z"]) + math.cos(yaw_rad) * dist, 3)
+        self._auto_sleep(0.05)
+
+    def _execute_auto_placement(self, job: dict[str, Any], step: PlanStep, action: ActionProposal, repeat_index: int, plan: Plan) -> None:
+        """Walk the character to a reachable ring spot, aim at the next blueprint block and place it once."""
+        job_id, project_id = job["id"], plan.project_id
+        targets = autobuild.parse_target_coords(step.target_hint or action.target_hint)
+        if repeat_index >= len(targets):
+            raise HelpPause(
+                f"Auto-build could not read the target coordinate for '{step.title}' ({repeat_index + 1} of {step.repeat}). Check the plan target coordinates."
+            )
+        target = targets[repeat_index]
+        bp = self.db.get_latest_blueprint(project_id)
+        if not bp or not bp.get("blocks"):
+            raise HelpPause("Auto-build needs a validated blueprint with blocks.")
+        blocks: list[tuple[int, int, int]] = []
+        for item in bp["blocks"]:
+            world = item.get("world") or {}
+            blocks.append((int(world.get("x", 0)), int(world.get("y", 0)), int(world.get("z", 0))))
+        if target not in blocks:
+            raise HelpPause(
+                f"Auto-build target X: {target[0]}, Y: {target[1]}, Z: {target[2]} is not in the current blueprint. Regenerate the plan or turn auto-build off."
+            )
+        pose_raw = job.get("auto_pose")
+        if not isinstance(pose_raw, dict):
+            raise HelpPause("Auto-build has no start pose. Enter the player position, facing and mouse scale, then start a new job or resume.")
+        pose = {key: float(pose_raw.get(key, 0.0) or 0.0) for key in ("x", "y", "z", "yaw", "pitch")}
+        placed = [
+            (int(p[0]), int(p[1]), int(p[2]))
+            for p in (job.get("auto_placed") or [])
+            if isinstance(p, (list, tuple)) and len(p) == 3
+        ]
+        plan_data = autobuild.plan_placement(pose, target, blocks, placed)
+        if plan_data.get("error"):
+            raise HelpPause(
+                f"Auto-build cannot reach block X: {target[0]}, Y: {target[1]}, Z: {target[2]} from the estimated player pose "
+                f"X: {pose['x']:.1f}, Y: {pose['y']:.1f}, Z: {pose['z']:.1f}. Move the player next to the footprint on flat ground, update the start pose, then resume."
+            )
+        dpp = max(0.01, float(job.get("auto_degrees_per_pixel", 0.15)))
+        for wx, wz in plan_data["waypoints"]:
+            self._auto_walk_to(pose, float(wx), float(wz), dpp)
+        needs_jump = bool(plan_data.get("needs_jump"))
+        eye = (
+            float(pose["x"]),
+            float(pose["y"]) + autobuild.EYE_HEIGHT + (autobuild.JUMP_EYE_GAIN if needs_jump else 0.0),
+            float(pose["z"]),
+        )
+        want_yaw, want_pitch = autobuild.aim_angles(eye, plan_data["aim_point"])
+        self._auto_look(pose, autobuild.wrap_angle(want_yaw - float(pose["yaw"])), want_pitch - float(pose["pitch"]), dpp)
+        self._auto_sleep(0.12)
+        self._check_interrupt()
+        if needs_jump:
+            # Jump so the eye rises above the aimed top face, then click near the apex.
+            self.controller.tap("space", 1)
+            self._auto_sleep(0.22)
+            self._check_interrupt()
+        self.controller.mouse_click("right")
+        self._auto_sleep(0.12 if not needs_jump else 0.2)
+        job["auto_pose"] = {key: round(float(pose[key]), 3) for key in ("x", "y", "z", "yaw", "pitch")}
+        job["auto_last_target"] = [int(target[0]), int(target[1]), int(target[2])]
+        job["updated_at"] = now_iso()
+        self.db.save_job(job)
+        self._log(
+            f"Auto-build: walked to about X: {pose['x']:.2f}, Z: {pose['z']:.2f}, aimed at X: {target[0]}, Y: {target[1]}, Z: {target[2]} and right-clicked once.",
+            level="info",
+            category="action",
+            project_id=project_id,
+            job_id=job_id,
+            data={"auto_build": True, "target": list(target), "pose": job["auto_pose"], "stance": list(plan_data["stance"])},
+        )
+
     def _execute_primitives(self, action: ActionProposal, calibration: dict[str, Any]) -> None:
         c = self.controller
         for prim in action_to_primitives(action):
@@ -1451,7 +1912,14 @@ class Engine:
                 point = calibration.get(prim["point"])
                 if not point:
                     raise HelpPause(f"Creative inventory calibration is missing for '{prim['point']}'.")
-                c.move_to_normalized(float(point["x"]), float(point["y"]))
+                bounds = None
+                target = self.capture_target()
+                if target is not None and hasattr(self.backend, "window_bounds"):
+                    try:
+                        bounds = self.backend.window_bounds(int(target["window_id"]))
+                    except Exception:
+                        bounds = None
+                c.move_to_normalized(float(point["x"]), float(point["y"]), bounds=bounds)
                 if op == "calibrated_click":
                     c.mouse_click("left")
             elif op == "release_all":
@@ -1974,5 +2442,10 @@ class Engine:
                 self.pause("Controller shutting down", manual=False)
             self._manual_stop_event.set()
             self.controller.release_all()
+            # The worker may be persisting a safety checkpoint after it publishes
+            # the paused state. Do not close SQLite underneath that worker.
+            thread = self._thread
+            if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=5.0)
         except Exception:
             pass

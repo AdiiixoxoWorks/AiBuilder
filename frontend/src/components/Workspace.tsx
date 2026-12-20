@@ -536,7 +536,7 @@ export function Workspace({
                                           {s.repeat > 1 && <Badge tone="muted">{s.completed_iterations || 0}/{s.repeat}</Badge>}
                                           {s.requires_approval && <Badge tone="red">approval</Badge>}
                                         </div>
-                                        {activeStepId === s.id && <div className="mt-0.5 text-[11px] text-ink-300">{s.target_hint || s.description}</div>}
+                                        {activeStepId === s.id && <div className="mt-0.5 whitespace-pre-line text-[11px] text-ink-300">{s.target_hint || s.description}</div>}
                                       </div>
                                     </div>
                                   ))}

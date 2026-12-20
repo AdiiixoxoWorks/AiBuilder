@@ -263,6 +263,15 @@ class Plan(BaseModel):
     completed_at: str | None = None
     completion_note: str = ""
     provider_used: str = "mock"
+    construction_mode: str = "exact"
+    orientation: str = "south"
+    origin: dict[str, int] = Field(default_factory=lambda: {"x": 0, "y": 0, "z": 0})
+    bounds: dict[str, Any] | None = None
+    variant: str = "house"
+    blueprint_id: str | None = None
+    blueprint_version: int | None = None
+    blueprint_hash: str | None = None
+    blueprint_meta: dict[str, Any] = Field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
 
@@ -424,6 +433,25 @@ class ScreenshotRequest(BaseModel):
     model_config = MODEL_CONFIG
 
     project_id: str | None = None
+    window_id: int | None = Field(default=None, ge=1)
+
+
+class CaptureTargetRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    window_id: int | None = Field(default=None, ge=1)
+
+
+class AutoBuildConfig(BaseModel):
+    model_config = MODEL_CONFIG
+
+    enabled: bool = False
+    x: float = Field(default=0.0, ge=-30000000, le=30000000)
+    y: float = Field(default=0.0, ge=-2000, le=2000)
+    z: float = Field(default=0.0, ge=-30000000, le=30000000)
+    yaw: float = Field(default=0.0, ge=-360, le=360)
+    pitch: float = Field(default=0.0, ge=-90, le=90)
+    degrees_per_pixel: float = Field(default=0.15, ge=0.01, le=5.0)
 
 
 class MovementStartRequest(BaseModel):
@@ -568,3 +596,145 @@ class ProviderChatResult(BaseModel):
     model: str
     latency_ms: int = 0
     usage: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------- voxel blueprint & terrain requests ------------------------------
+
+
+class BlueprintDimensions(BaseModel):
+    model_config = MODEL_CONFIG
+
+    width: int = Field(ge=3, le=41)
+    height: int = Field(ge=3, le=40)
+    depth: int = Field(ge=3, le=41)
+
+
+class CoordinateCorner(BaseModel):
+    model_config = MODEL_CONFIG
+
+    x: int
+    y: int
+    z: int
+
+
+class TerrainOptions(BaseModel):
+    model_config = MODEL_CONFIG
+
+    footprint_origin: dict[str, int] | None = None
+    max_cut: int = Field(default=0, ge=0, le=5000)
+    max_fill: int | None = Field(default=None, ge=0, le=50000)
+    floor_offset: int = Field(default=1, ge=0, le=4)
+    strategy: Literal["stepped_fill", "support_pillars"] = "stepped_fill"
+    orientation: Literal["north", "south", "east", "west"] | None = None
+
+
+class ChecklistProgressUpdate(BaseModel):
+    model_config = MODEL_CONFIG
+
+    material_id: str = Field(min_length=1, max_length=80)
+    gathered: int = Field(ge=0, le=1_000_000)
+
+
+class BlueprintGenerateRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    description: str | None = Field(default=None, max_length=6000)
+    construction_mode: Literal["exact", "terrain"] = "exact"
+    dimensions: BlueprintDimensions | None = None
+    width: int | None = Field(default=None, ge=3, le=41)
+    depth: int | None = Field(default=None, ge=3, le=41)
+    height: int | None = Field(default=None, ge=3, le=40)
+    orientation: Literal["north", "south", "east", "west"] | None = None
+    front: Literal["north", "south", "east", "west"] | None = None
+    corner_a: CoordinateCorner | None = None
+    corner_b: CoordinateCorner | None = None
+    height_override: int | None = Field(default=None, ge=3, le=40)
+    palette: list[str] | None = Field(default=None, max_length=9)
+    variant: str | None = Field(default=None, max_length=40)
+    style: str | None = Field(default=None, max_length=120)
+    roof_style: Literal["stepped", "flat"] | None = None
+    detail: Literal["simple", "balanced", "detailed"] | None = None
+    use_ai: bool = False
+    terrain: TerrainOptions | None = None
+
+
+class BlueprintBlockEdit(BaseModel):
+    model_config = MODEL_CONFIG
+
+    x: int
+    y: int
+    z: int
+    material_id: str | None = Field(default=None, max_length=80)
+    role: str | None = Field(default=None, max_length=40)
+
+
+class BlueprintEditRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    add_blocks: list[BlueprintBlockEdit] = Field(default_factory=list, max_length=200)
+    remove_blocks: list[BlueprintBlockEdit] = Field(default_factory=list, max_length=200)
+    set_blocks: list[BlueprintBlockEdit] = Field(default_factory=list, max_length=200)
+    replace_material: dict[str, str] | None = None
+    dimensions: BlueprintDimensions | None = None
+    orientation: Literal["north", "south", "east", "west"] | None = None
+    palette: list[str] | None = Field(default=None, max_length=9)
+    note: str = Field(default="", max_length=300)
+
+
+class BlueprintRegenerateRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    scope: Literal["all", "layer", "section", "palette", "roof", "foundation"] = "all"
+    layer: int | None = Field(default=None, ge=0, le=39)
+    section: Literal["foundation", "structure", "walls", "roof", "details"] | None = None
+    palette: list[str] | None = Field(default=None, max_length=9)
+    orientation: Literal["north", "south", "east", "west"] | None = None
+    dimensions: BlueprintDimensions | None = None
+    roof_style: Literal["stepped", "flat"] | None = None
+    note: str = Field(default="", max_length=300)
+
+
+class TerrainLocation(BaseModel):
+    model_config = MODEL_CONFIG
+
+    x: int | None = None
+    y: int | None = None
+    z: int | None = None
+    world: str = Field(default="", max_length=80)
+    front: Literal["north", "south", "east", "west"] | None = None
+    verified: bool = False
+    source: Literal["manual", "user-confirmed", "unknown"] = "manual"
+    note: str = Field(default="", max_length=300)
+
+
+class TerrainUpdateRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    observations: list[dict[str, Any]] | None = Field(default=None, max_length=5000)
+    protected_areas: list[dict[str, Any]] | None = Field(default=None, max_length=500)
+    location: TerrainLocation | None = None
+    footprint_origin: dict[str, int] | None = None
+    max_cut: int | None = Field(default=None, ge=0, le=5000)
+    max_fill: int | None = Field(default=None, ge=0, le=50000)
+    floor_offset: int | None = Field(default=None, ge=0, le=4)
+    strategy: Literal["stepped_fill", "support_pillars"] | None = None
+
+
+class LocationCaptureRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    position: dict[str, int] | None = None
+    world: str = Field(default="", max_length=80)
+    front: Literal["north", "south", "east", "west"] = "south"
+    verified: bool = False
+    note: str = Field(default="", max_length=300)
+
+
+class TerrainEvaluateRequest(BaseModel):
+    model_config = MODEL_CONFIG
+
+    width: int = Field(ge=1, le=41)
+    depth: int = Field(ge=1, le=41)
+    orientation: Literal["north", "south", "east", "west"] = "south"
+    center: dict[str, int] | None = None
+    max_slope: int = Field(default=4, ge=0, le=40)

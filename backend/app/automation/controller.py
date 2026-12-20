@@ -222,16 +222,24 @@ class InputController:
             self.backend.move_rel(dx, dy)
             return dx, dy
 
-    def move_to_normalized(self, nx: float, ny: float) -> None:
+    def move_to_normalized(self, nx: float, ny: float, bounds: dict[str, int] | None = None) -> None:
         nx, ny = float(nx), float(ny)
         if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
             raise BoundsError("Calibration point must be normalized between 0 and 1")
         with self._lock:
             self._ensure_ready_for_input()
-            w, h = self._safe_bounds()
-            x, y = self.backend.position()
-            tx = min(w - 3, max(2, int(round(nx * w))))
-            ty = min(h - 3, max(2, int(round(ny * h))))
+            if bounds:
+                # Map a point on the captured window screenshot to global desktop coordinates.
+                bx, by = int(bounds["x"]), int(bounds["y"])
+                bw, bh = int(bounds["width"]), int(bounds["height"])
+                if bw < 8 or bh < 8:
+                    raise BoundsError("Selected capture window is too small")
+                tx = min(bx + bw - 3, max(bx + 2, int(round(bx + nx * bw))))
+                ty = min(by + bh - 3, max(by + 2, int(round(by + ny * bh))))
+            else:
+                w, h = self._safe_bounds()
+                tx = min(w - 3, max(2, int(round(nx * w))))
+                ty = min(h - 3, max(2, int(round(ny * h))))
             self.backend.move_to(tx, ty)
 
     def type_search(self, text: str) -> None:

@@ -14,7 +14,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { del, formatDateTime, formatTime, patch, post, put, screenshotUrl } from '../api';
+import { del, formatDateTime, formatTime, get, patch, post, put, screenshotUrl } from '../api';
 import { Badge, ErrorBanner, KV, Modal, RiskBadge, Spinner, Th, Td, obsText } from '../ui';
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -213,7 +213,7 @@ export function PlanReviewModal({ open, detail, busy, setBusy, onClose, onRefres
 
           {plan.materials?.length > 0 && (
             <div>
-              <div className="label mb-1.5">Estimated materials ({plan.materials.filter((m: any) => m.role === 'finish').length} finish · {plan.materials.filter((m: any) => m.role !== 'finish').length} inputs)</div>
+              <div className="label mb-1.5">Exact materials from blueprint ({plan.materials.filter((m: any) => m.role === 'finish').length} finish · {plan.materials.filter((m: any) => m.role !== 'finish').length} inputs)</div>
               <div className="max-h-64 overflow-auto rounded-lg border border-ink-700">
                 <table className="w-full min-w-[720px] border-collapse">
                   <thead className="sticky top-0 bg-ink-900/95"><tr><Th>Material</Th><Th>Role</Th><Th className="text-right">Required estimate</Th><Th>Substitutes</Th><Th>Intended use</Th></tr></thead>
@@ -230,7 +230,7 @@ export function PlanReviewModal({ open, detail, busy, setBusy, onClose, onRefres
                   </tbody>
                 </table>
               </div>
-              <div className="mt-1 text-[10px] text-ink-500">All quantities are estimates from footprint, height, style and palette. They are not measurements of an existing world. Survival counts are tracked in the Materials console.</div>
+              <div className="mt-1 text-[10px] text-ink-500">Finish quantities are exact voxel counts from the current validated blueprint; input lines are support materials. Optional reserves are listed separately. Survival counts are tracked in the Materials console.</div>
             </div>
           )}
 
@@ -514,10 +514,52 @@ export function CalibrationModal({ open, detail, controller, app, onClose, onRef
   const [localError, setLocalError] = useState('');
   const [saving, setSaving] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [windows, setWindows] = useState<any[]>([]);
+  const [targetId, setTargetId] = useState('');
+  const [loadingWindows, setLoadingWindows] = useState(false);
+  const [targetError, setTargetError] = useState('');
   const imgRef = useRef<HTMLImageElement | null>(null);
   const shot = detail?.screenshots?.[0] || null;
   const project = detail?.project;
   const cal = controller?.calibration || {};
+
+  const loadWindows = async () => {
+    setLoadingWindows(true);
+    setTargetError('');
+    try {
+      const res: any = await get('/controller/capture-windows');
+      const list = res?.windows || [];
+      setWindows(list);
+      const savedId = res?.selected?.window_id;
+      const saved = savedId !== undefined && savedId !== null ? String(savedId) : '';
+      const preferred = saved && list.some((w: any) => String(w.window_id) === saved)
+        ? saved
+        : String((list.find((w: any) => /minecraft|blockintosh|wine/i.test(`${w.app || ''} ${w.title || ''}`)) || list[0])?.window_id ?? '');
+      setTargetId((old) => (old && list.some((w: any) => String(w.window_id) === old) ? old : preferred));
+    } catch (err: any) {
+      setTargetError(err?.message || 'Could not list open windows.');
+    } finally {
+      setLoadingWindows(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) void loadWindows();
+  }, [open]);
+
+  const chooseTarget = async (value: string) => {
+    setTargetId(value);
+    setTargetError('');
+    setSaving(true);
+    try {
+      await put('/settings/capture-target', { window_id: value ? Number(value) : null });
+      await onRefreshAll();
+    } catch (err: any) {
+      setTargetError(err?.message || 'Could not select the capture window.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const clickImage = async (e: React.MouseEvent<HTMLDivElement>) => {
     if (!imgRef.current) return;
@@ -570,7 +612,9 @@ export function CalibrationModal({ open, detail, controller, app, onClose, onRef
     setCapturing(true);
     setLocalError('');
     try {
-      await post('/controller/screenshot', { project_id: project.id }, { timeoutMs: 0 });
+      const payload: any = { project_id: project.id };
+      if (targetId) payload.window_id = Number(targetId);
+      await post('/controller/screenshot', payload, { timeoutMs: 0 });
       await onRefreshAll();
     } catch (err: any) {
       setLocalError(err?.message || 'Screenshot capture failed.');
@@ -591,6 +635,20 @@ export function CalibrationModal({ open, detail, controller, app, onClose, onRef
           <button className={`btn btn-sm ${activePoint === 'creative_first_result' ? 'btn-primary' : ''}`} onClick={() => setActivePoint('creative_first_result')}><Crosshair size={13} /> 2. First search result</button>
           {app?.simulated && <button className="btn btn-sm btn-signal" onClick={useDemo} disabled={saving}>Use simulated demo points</button>}
         </div>
+        <div className="rounded-lg border border-ink-700 bg-ink-900/60 p-2.5">
+          <label htmlFor="capture-window" className="label mb-1 block">Capture window / program</label>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select id="capture-window" className="select min-w-[240px] flex-1 text-xs" value={targetId} onChange={(e) => void chooseTarget(e.target.value)} disabled={saving || loadingWindows}>
+              <option value="">Full screen — wait for Minecraft focus</option>
+              {windows.map((w: any) => <option key={w.window_id} value={String(w.window_id)}>{w.app}{w.title ? ` — ${w.title}` : ''} · {w.width}×{w.height}</option>)}
+            </select>
+            <button type="button" className="btn btn-sm" onClick={() => void loadWindows()} disabled={loadingWindows || saving}><RefreshCw size={12} /> Refresh list</button>
+          </div>
+          <div className="mt-1 text-[10px] leading-relaxed text-ink-400">
+            {targetId ? 'Captures this window directly. It does not need Minecraft focus. Calibration clicks map to this window.' : 'No window selected. Capture waits up to 20 seconds for Minecraft focus.'}
+          </div>
+          {targetError && <div className="mt-1.5"><ErrorBanner message={targetError} onDismiss={() => setTargetError('')} /></div>}
+        </div>
         <div className="rounded-lg border border-ink-700 bg-ink-900/60 p-2.5 text-[11px] leading-relaxed text-ink-300">
           Open Minecraft in Creative mode and press <kbd className="rounded bg-ink-700 px-1">E</kbd> to show the Creative inventory, then capture a screenshot. Select “1. Creative search box” and click the search field in the image below. Then select “2. First search result” and click the first item that appears when searching. The controller uses these two clicks plus allowlisted search text and the slot number key. It verifies a visible hotbar change afterwards.
         </div>
@@ -599,8 +657,8 @@ export function CalibrationModal({ open, detail, controller, app, onClose, onRef
           <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-ink-700 px-4 py-10 text-center">
             <Camera size={26} className="text-ink-500" />
             <div className="text-sm font-medium text-ink-100">No screenshot to calibrate on</div>
-            <div className="max-w-md text-xs leading-relaxed text-ink-300">Capture a screenshot first. The controller waits up to 20 seconds for Minecraft to be focused, then captures the visible game window without sending input.</div>
-            <button className="btn btn-primary btn-sm mt-1" onClick={capture} disabled={capturing}>{capturing ? <Spinner /> : <Camera size={13} />} {capturing ? 'Waiting for Minecraft focus…' : 'Capture screenshot'}</button>
+            <div className="max-w-md text-xs leading-relaxed text-ink-300">Capture a screenshot first. Select a window above to capture it directly, or choose full screen and switch to Minecraft within 20 seconds. No input is sent during capture.</div>
+            <button className="btn btn-primary btn-sm mt-1" onClick={capture} disabled={capturing}>{capturing ? <Spinner /> : <Camera size={13} />} {capturing ? (targetId ? 'Capturing window…' : 'Waiting for Minecraft focus…') : (targetId ? 'Capture selected window' : 'Capture screenshot')}</button>
           </div>
         ) : (
           <div className="overflow-auto rounded-xl border border-ink-700 bg-black/60 p-2">
@@ -622,7 +680,7 @@ export function CalibrationModal({ open, detail, controller, app, onClose, onRef
             <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
               <Badge tone={shot.simulated ? 'amber' : 'muted'}>{shot.simulated ? 'Simulated screenshot — points only match the demo backend' : 'Real screen capture'}</Badge>
               <span className="font-mono text-[10px] text-ink-500">{shot.width}×{shot.height} · {formatDateTime(shot.created_at)}</span>
-              <button className="btn btn-sm ml-auto" onClick={capture} disabled={capturing}>{capturing ? <Spinner /> : <RefreshCw size={12} />} {capturing ? 'Waiting for focus…' : 'Recapture'}</button>
+              <button className="btn btn-sm ml-auto" onClick={capture} disabled={capturing}>{capturing ? <Spinner /> : <RefreshCw size={12} />} {capturing ? (targetId ? 'Capturing window…' : 'Waiting for focus…') : (targetId ? 'Recapture selected window' : 'Recapture')}</button>
             </div>
           </div>
         )}
