@@ -1974,5 +1974,10 @@ class Engine:
                 self.pause("Controller shutting down", manual=False)
             self._manual_stop_event.set()
             self.controller.release_all()
+            # The worker may be persisting a safety checkpoint after it publishes
+            # the paused state. Do not close SQLite underneath that worker.
+            thread = self._thread
+            if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=5.0)
         except Exception:
             pass
