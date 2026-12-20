@@ -202,11 +202,52 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         app.state.db = db
         app.state.engine = engine
         app.state.ws_manager = ws_manager
-        yield
-        if hotkey_listener:
-            hotkey_listener.stop()
+        app.state.providers = providers
+        app.state.suggestions = suggestions
+        app.state.chat = ChatService(db, hub, providers, engine)
+        app.state.config = config
+        await start_tasks(app)
+        try:
+            yield
+        finally:
+            task = getattr(app.state, "broadcaster", None)
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            if hotkey_listener:
+                hotkey_listener.stop()
+            db.close()
 
     app = FastAPI(lifespan=lifespan)
+
+    @app.middleware("http")
+    async def security_and_auth(request: Request, call_next):
+        path = request.url.path
+        public = path in (f"{API}/health", f"{API}/pair", f"{API}/session") or path == "/"
+        if path.startswith(f"{API}/") and not public:
+            try:
+                request.state.auth = auth.context_from_request(
+                    request, require_csrf=request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+                )
+            except HTTPException as exc:
+                response = JSONResponse({"detail": exc.detail, "code": "auth_error"}, status_code=exc.status_code)
+                response.headers["Cache-Control"] = "no-store"
+                response.headers["X-Content-Type-Options"] = "nosniff"
+                response.headers["X-Frame-Options"] = "DENY"
+                response.headers["Referrer-Policy"] = "no-referrer"
+                return response
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if path.startswith(f"{API}/") or path == "/":
+            response.headers["Cache-Control"] = "no-store"
+        if path == "/":
+            response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
+        return response
 
     # ---------------------------------------------------- running apps (for game app selector)
     @app.get(f"{API}/running-apps")
@@ -334,6 +375,28 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         db.create_project(project)
         hub.log("Project created: " + project["name"], level="success", category="project", project_id=project["id"])
         return {"ok": True, "project": project}
+
+    # ---------------------------------------------------- WebSocket
+    @app.websocket(f"{API}/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        origin = ws.headers.get("origin")
+        if origin is not None and not auth.origin_allowed(origin):
+            await ws.close(code=4403)
+            return
+        ctx = auth.authenticate(ws.cookies.get(SESSION_COOKIE))
+        if ctx is None:
+            await ws.close(code=4401)
+            return
+        await ws_manager.connect(ws)
+        try:
+            while True:
+                payload = await ws.receive_json()
+                if isinstance(payload, dict) and payload.get("type") == "ping":
+                    await ws.send_json({"type": "pong", "data": {"ts": now_iso()}, "ts": now_iso()})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await ws_manager.disconnect(ws)
 
     # ---------------------------------------------------- HTTP exception handler
     @app.exception_handler(HTTPException)
