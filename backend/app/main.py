@@ -330,7 +330,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         return {
             "general": {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})},
             "provider": providers.public_settings(),
-            "calibration": db.get_setting("calibration_settings", {}) or {},
+            "calibration": db.get_setting("controller_calibration", {}) or {},
             "controller": {"backend": gui_backend.name, "simulated": gui_backend.simulated, "game_app_names": list(config.game_app_names), "hotkey": engine.hotkey_status},
         }
 
@@ -379,7 +379,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
             "settings": {
                 "general": {**DEFAULT_GENERAL, **(db.get_setting("general_settings", {}) or {})},
                 "provider": providers.public_settings(),
-                "calibration": db.get_setting("calibration_settings", {}) or {},
+                "calibration": db.get_setting("controller_calibration", {}) or {},
                 "controller": {"backend": gui_backend.name, "simulated": gui_backend.simulated, "game_app_names": list(config.game_app_names), "hotkey": engine.hotkey_status},
             },
             "controller": engine.status(),
@@ -430,7 +430,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
     @app.put(f"{API}/settings/calibration")
     def update_calibration(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         auth.enforce_origin(request)
-        current = db.get_setting("calibration_settings", {}) or {}
+        current = db.get_setting("controller_calibration", {}) or {}
         name = body.get("name")
         x, y = body.get("x"), body.get("y")
         if name not in ("creative_search", "creative_first_result"):
@@ -438,7 +438,7 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) or not (0 <= x <= 1 and 0 <= y <= 1):
             raise HTTPException(status_code=400, detail="Calibration coordinates must be between 0 and 1")
         current[name] = {"x": float(x), "y": float(y)}
-        db.set_setting("calibration_settings", current)
+        db.set_setting("controller_calibration", current)
         return {"ok": True, "calibration": current}
 
     # ---------------------------------------------------- plan lifecycle
