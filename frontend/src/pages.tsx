@@ -59,6 +59,10 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
     material_restrictions: '',
     protected_structures: "Do not touch existing structures, chests, farms or other players' property.",
     notes: '',
+    use_coordinates: false,
+    corner_a_x: '', corner_a_y: '', corner_a_z: '',
+    corner_b_x: '', corner_b_y: '', corner_b_z: '',
+    front_direction: 'south',
   });
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
@@ -104,15 +108,33 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
       setLocalError('Describe what to build in at least 10 characters.');
       return;
     }
+    let coordinateInstruction = '';
+    if (form.use_coordinates) {
+      const keys = ['corner_a_x', 'corner_a_y', 'corner_a_z', 'corner_b_x', 'corner_b_y', 'corner_b_z'];
+      if (keys.some((key) => String(form[key]).trim() === '' || !Number.isInteger(Number(form[key])))) {
+        setLocalError('Enter whole-number X, Y and Z values for both corners.');
+        return;
+      }
+      const a = { x: Number(form.corner_a_x), y: Number(form.corner_a_y), z: Number(form.corner_a_z) };
+      const b = { x: Number(form.corner_b_x), y: Number(form.corner_b_y), z: Number(form.corner_b_z) };
+      const width = Math.abs(b.x - a.x) + 1;
+      const depth = Math.abs(b.z - a.z) + 1;
+      const height = Math.abs(b.y - a.y) + 1;
+      if (width < 3 || depth < 3 || height < 3 || width > 41 || depth > 41 || height > 40) {
+        setLocalError(`The selected area is ${width} × ${height} × ${depth} blocks. Width/depth must be 3–41 and height 3–40 blocks.`);
+        return;
+      }
+      coordinateInstruction = `\\n\\nEXACT MINECRAFT BUILD AREA (user supplied; do not reinterpret): First corner A (upper-left reference): X=${a.x}, Y=${a.y}, Z=${a.z}. Opposite corner B (lower-right reference): X=${b.x}, Y=${b.y}, Z=${b.z}. Inclusive bounds: X=${Math.min(a.x, b.x)}..${Math.max(a.x, b.x)}, Y=${Math.min(a.y, b.y)}..${Math.max(a.y, b.y)}, Z=${Math.min(a.z, b.z)}..${Math.max(a.z, b.z)}. Footprint=${width} blocks wide × ${depth} blocks deep; vertical span=${height} blocks. Front/entrance faces ${String(form.front_direction).toUpperCase()}. Place the front facade toward that direction. Keep every planned block inside these bounds. Do not move or expand the area. Treat Y as Minecraft vertical height.`;
+    }
     setBusy?.('new-build');
     try {
       const payload = {
         ...form,
         name: form.name.trim(),
-        description: form.description.trim(),
-        footprint_w: Math.min(41, Math.max(3, Math.floor(Number(form.footprint_w) || 9))),
-        footprint_d: Math.min(41, Math.max(3, Math.floor(Number(form.footprint_d) || 9))),
-        height: Math.min(40, Math.max(3, Math.floor(Number(form.height) || 6))),
+        description: `${form.description.trim()}${coordinateInstruction}`,
+        footprint_w: form.use_coordinates ? Math.abs(Number(form.corner_b_x) - Number(form.corner_a_x)) + 1 : Math.min(41, Math.max(3, Math.floor(Number(form.footprint_w) || 9))),
+        footprint_d: form.use_coordinates ? Math.abs(Number(form.corner_b_z) - Number(form.corner_a_z)) + 1 : Math.min(41, Math.max(3, Math.floor(Number(form.footprint_d) || 9))),
+        height: form.use_coordinates ? Math.abs(Number(form.corner_b_y) - Number(form.corner_a_y)) + 1 : Math.min(40, Math.max(3, Math.floor(Number(form.height) || 6))),
       };
       const res = await post('/projects', payload, { timeoutMs: 30000 });
       const pid = res.project.id;
@@ -177,6 +199,29 @@ export function NewBuildPage({ onCreated, onError, busy, setBusy }: any) {
                 ))}
               </div>
             </div>
+          </Panel>
+
+          <Panel kicker="Build site" title="World coordinates & front" icon={<Crosshair size={15} className="text-mcb-400" />} bodyClass="space-y-4 p-4">
+            <label className="flex items-start gap-2 rounded-lg border border-ink-700 bg-ink-900/50 p-3 text-xs">
+              <input type="checkbox" checked={form.use_coordinates} onChange={(e) => set('use_coordinates', e.target.checked)} className="mt-0.5" />
+              <span><strong className="block text-white">Build inside exact coordinates</strong><span className="text-ink-400">Enter two opposite Minecraft corners. The AI will treat these as the allowed build bounds.</span></span>
+            </label>
+            {form.use_coordinates && <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-ink-700 p-3">
+                  <div className="mb-2 text-xs font-semibold text-white">First corner — A (upper-left reference)</div>
+                  <div className="grid grid-cols-3 gap-2">{(['x','y','z'] as const).map((axis) => <div key={axis}><label className="label mb-1 block" htmlFor={`nb-a-${axis}`}>{axis.toUpperCase()}</label><input id={`nb-a-${axis}`} type="number" step="1" className="input px-2" placeholder={axis.toUpperCase()} value={form[`corner_a_${axis}`]} onChange={(e) => set(`corner_a_${axis}`, e.target.value)} required /></div>)}</div>
+                </div>
+                <div className="rounded-lg border border-ink-700 p-3">
+                  <div className="mb-2 text-xs font-semibold text-white">Last corner — B (opposite / lower-right reference)</div>
+                  <div className="grid grid-cols-3 gap-2">{(['x','y','z'] as const).map((axis) => <div key={axis}><label className="label mb-1 block" htmlFor={`nb-b-${axis}`}>{axis.toUpperCase()}</label><input id={`nb-b-${axis}`} type="number" step="1" className="input px-2" placeholder={axis.toUpperCase()} value={form[`corner_b_${axis}`]} onChange={(e) => set(`corner_b_${axis}`, e.target.value)} required /></div>)}</div>
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div><label htmlFor="nb-front" className="label mb-1.5 block">Front / entrance faces</label><select id="nb-front" className="select" value={form.front_direction} onChange={(e) => set('front_direction', e.target.value)}><option value="north">North (-Z)</option><option value="south">South (+Z)</option><option value="east">East (+X)</option><option value="west">West (-X)</option></select><div className="mt-1 text-[10px] text-ink-500">Choose the front direction together with the coordinates.</div></div>
+                <div className="rounded-lg bg-ink-900/60 p-3 text-[11px] leading-relaxed text-ink-300">All coordinates are Minecraft block coordinates. Both corners are inclusive; the app calculates the bounding dimensions from their differences. The builder must stay inside this area.</div>
+              </div>
+            </>}
           </Panel>
 
           <Panel kicker="Geometry & style" title="Build parameters" icon={<Layers size={15} className="text-mcb-400" />} bodyClass="space-y-4 p-4">
