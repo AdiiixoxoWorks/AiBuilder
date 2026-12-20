@@ -898,6 +898,13 @@ def test_blueprint_plan_runs_through_simulated_job_and_survives_restart(tmp_path
         assert detail["latest_job"]["status"] == "completed"
         assert detail["recovery"] is None
 
+        # Saved material checklist progress must survive a backend restart.
+        totals = _blueprint_totals(saved_bp)
+        progress_mid = "stone_bricks" if "stone_bricks" in totals else next(iter(totals))
+        r = c1.patch(f"/api/v1/projects/{pid}/checklist-progress", json={"material_id": progress_mid, "gathered": 1})
+        assert r.status_code == 200, r.text
+        assert r.json()["progress"][progress_mid] == 1
+
     # Restart with the same data folder: project, plan, blueprint and job history survive.
     app2 = make_app(tmp_path)
     with TestClient(app2, base_url=ORIGIN) as c2:
@@ -908,6 +915,9 @@ def test_blueprint_plan_runs_through_simulated_job_and_survives_restart(tmp_path
         assert detail["blueprint"]["block_count"] == saved_bp["block_count"]
         assert [m["required"] for m in detail["blueprint"]["material_checklist"]] == [m["required"] for m in saved_bp["material_checklist"]]
         assert detail["latest_job"]["status"] == "completed"
+        progress = c2.get(f"/api/v1/projects/{pid}/checklist-progress")
+        assert progress.status_code == 200, progress.text
+        assert progress.json()["progress"][progress_mid] == 1
         # A new blueprint version after restart still resolves the latest snapshot.
         r = c2.patch(
             f"/api/v1/projects/{pid}/blueprint",
@@ -916,3 +926,86 @@ def test_blueprint_plan_runs_through_simulated_job_and_survives_restart(tmp_path
         assert r.status_code == 200, r.text
         assert r.json()["blueprint"]["version"] == saved_bp["version"] + 1
         assert r.json()["plan"]["status"] == "draft"
+        assert c2.get(f"/api/v1/projects/{pid}/checklist-progress").json()["progress"].get(progress_mid, 0) == 1
+
+
+def test_saved_material_checklist_progress_validates_clamps_and_resets(paired):
+    project = create_project(paired, footprint_w=5, footprint_d=5, height=5)
+    pid = project["id"]
+    base = f"/api/v1/projects/{pid}/checklist-progress"
+
+    # Before any blueprint exists, progress is empty and updates are rejected.
+    r = paired.get(base)
+    assert r.status_code == 200, r.text
+    assert r.json()["progress"] == {} and r.json()["total_required"] == 0
+    r = paired.patch(base, json={"material_id": "stone_bricks", "gathered": 1})
+    assert r.status_code == 409 and r.json()["code"] == "blueprint_missing"
+
+    res = _generate_blueprint(paired, pid)
+    bp = res["blueprint"]
+    totals = _blueprint_totals(bp)
+    r = paired.get(base)
+    assert r.status_code == 200
+    summary = r.json()
+    assert summary["progress"] == {}
+    assert summary["total_required"] == bp["block_count"] == sum(totals.values())
+    assert summary["total_gathered"] == 0 and summary["percent"] == 0
+
+    mid, required = max(totals.items(), key=lambda item: item[1])
+    assert required >= 2
+    other = "oak_planks" if mid != "oak_planks" else "spruce_planks"
+
+    # Save a partial count and read it back.
+    r = paired.patch(base, json={"material_id": mid, "gathered": required - 1})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["progress"][mid] == required - 1
+    assert data["total_gathered"] == required - 1
+    assert data["percent"] == round(100 * (required - 1) / bp["block_count"])
+    assert paired.get(base).json()["progress"] == {mid: required - 1}
+
+    # Validation: count above requirement, unknown material, negative count.
+    r = paired.patch(base, json={"material_id": mid, "gathered": required + 1})
+    assert r.status_code == 400 and r.json()["code"] == "checklist_invalid"
+    r = paired.patch(base, json={"material_id": "not_a_real_material", "gathered": 1})
+    assert r.status_code == 400 and r.json()["code"] == "checklist_invalid"
+    r = paired.patch(base, json={"material_id": mid, "gathered": -1})
+    assert r.status_code == 422
+
+    # Zero clears the saved row for that material.
+    r = paired.patch(base, json={"material_id": mid, "gathered": 0})
+    assert r.status_code == 200
+    assert mid not in r.json()["progress"] and r.json()["total_gathered"] == 0
+
+    # Editing one block of this material clamps saved progress to the new requirement.
+    paired.patch(base, json={"material_id": mid, "gathered": required - 1})
+    target = next(b for b in bp["blocks"] if b["material_id"] == mid)
+    r = paired.patch(
+        f"/api/v1/projects/{pid}/blueprint",
+        json={"set_blocks": [{"x": target["x"], "y": target["y"], "z": target["z"], "material_id": other}], "note": "paint one block"},
+    )
+    assert r.status_code == 200, r.text
+    assert _blueprint_totals(r.json()["blueprint"])[mid] == required - 1
+    progress = paired.get(base).json()
+    assert progress["progress"][mid] == required - 1
+
+    # Replacing every remaining block removes the material and its saved progress.
+    r = paired.patch(
+        f"/api/v1/projects/{pid}/blueprint",
+        json={"replace_material": {mid: other}, "note": "replace all"},
+    )
+    assert r.status_code == 200, r.text
+    new_totals = _blueprint_totals(r.json()["blueprint"])
+    assert mid not in new_totals and new_totals[other] >= 1
+    progress = paired.get(base).json()
+    assert mid not in progress["progress"]
+    assert progress["total_required"] == sum(new_totals.values())
+
+    # Reset all clears progress but keeps blueprint totals.
+    r = paired.patch(base, json={"material_id": other, "gathered": 1})
+    assert r.status_code == 200 and r.json()["progress"][other] == 1
+    r = paired.post(f"{base}/reset", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["progress"] == {} and r.json()["total_gathered"] == 0
+    assert r.json()["total_required"] == sum(new_totals.values())
+    assert paired.get(base).json()["progress"] == {}

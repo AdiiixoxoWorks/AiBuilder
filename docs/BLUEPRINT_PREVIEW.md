@@ -12,8 +12,9 @@ This document describes the implemented blueprint workflow. It replaces the earl
 4. Inspect the blueprint in the interactive editor: 3D orbit (drag), zoom, pan (Shift+drag), grid, axes, terrain overlay, layer isolation, material visibility, top-down floor plans, and front/side elevations. Click any voxel to see local and world coordinates, role and phase.
 5. Edit the real voxel data: add a block, remove the selected block, paint the selected block, replace a material everywhere, rebuild geometry with new dimensions/orientation, or regenerate all / palette / roof / foundation / a layer / a section. Undo/redo covers block add, remove and paint edits. Every change creates a new blueprint version and recalculates materials and construction steps.
 6. Restore an earlier saved version from **Saved versions**. Restore copies the old geometry into a new version; history is kept.
-7. Review the exact material checklist: required count from voxels, stack count, remainder, stack size (item-specific, e.g. signs 16, buckets/tools 1, most blocks 64), role/category, optional reserve recommendation, and plan inventory status.
-8. Approve the blueprint and plan. Approval is bound to the blueprint id and design hash. Any edit, regeneration, restore, plan revision or dimension change resets approval to draft. A stale blueprint cannot be approved or used to start a job (`409 blueprint_stale`).
+7. Follow the **Step-by-step placement guide** above the preview. Steps come from the plan's `place_at_crosshair` actions, mapped to voxels by their exact world coordinates. The current step's new blocks are outlined in teal, blocks from earlier steps stay visible but dimmed, and future blocks stay hidden. Use Previous/Next or the step selector; the preview layer follows the current step. Turn off **Highlight current step** to show the full blueprint again.
+8. Review the exact material checklist: required count from voxels, stack count, remainder, stack size (item-specific, e.g. signs 16, buckets/tools 1, most blocks 64), role/category, optional reserve recommendation, and plan inventory status. Enter gathered counts or tick a material as fully gathered; overall and per-material progress are shown and saved per project. **Reset all** clears saved progress. When the blueprint changes, saved counts are clamped to the new requirement and removed materials lose their saved progress.
+9. Approve the blueprint and plan. Approval is bound to the blueprint id and design hash. Any edit, regeneration, restore, plan revision or dimension change resets approval to draft. A stale blueprint cannot be approved or used to start a job (`409 blueprint_stale`).
 
 ## Coordinate convention
 
@@ -31,7 +32,7 @@ This document describes the implemented blueprint workflow. It replaces the earl
 
 ## Blueprint data model
 
-Stored in the `blueprints` table (migration 2), one row per version per project:
+Stored in the `blueprints` table (migration 2), one row per version per project. Saved checklist counts live in `material_checklist_progress` (migration 3), keyed by `(project_id, material_id)` with an integer `gathered` count:
 
 - `blueprint_id`, `project_id`, `source_plan_id`, `version`, `status` (`validated`, `approved`), `design_hash`, timestamps.
 - `dimensions`, `origin`, `orientation`, `construction_mode`, `bounds`, `bounds_locked`.
@@ -105,6 +106,7 @@ Verified by automated tests (`tests/test_blueprint_pipeline.py`):
 - terrain survey validation, honest capture, footprint evaluation, protected areas, unknown cells, stepped fill vs pillars, fill/cut limits, approval-gated excavation;
 - mocked AI proposal acceptance, malformed/out-of-bounds rejection, provider rate-limit and missing-key errors without silent substitution;
 - full simulated job completion from a blueprint plan, including exact world coordinates in placement approvals, checkpoints, restart persistence;
+- saved material checklist progress: validation against the current blueprint, clamping after edits, pruning after material replacement, reset, and persistence across a backend restart;
 - optional manual live NVIDIA test in `tests/test_nvidia_live_manual.py` (skipped unless `RUN_NVIDIA_LIVE=1` and `NVIDIA_API_KEY` are set).
 
 Not verified: real NVIDIA API request, real Minecraft GUI placement accuracy for coordinates, real camera/focus behavior, and macOS permissions.

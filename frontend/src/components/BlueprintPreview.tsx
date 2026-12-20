@@ -1,13 +1,27 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Blueprint, BlueprintBlock, BlueprintView } from '../blueprint';
 import { materialLabel } from '../blueprint';
+
+export interface GuideHighlight {
+  newKeys: Set<string>;
+  doneKeys: Set<string>;
+  layer?: number;
+  label?: string;
+}
 
 type Props = {
   blueprint: Blueprint;
   className?: string;
   selected?: BlueprintBlock | null;
   onSelectBlock?: (block: BlueprintBlock | null) => void;
+  guide?: GuideHighlight | null;
 };
+
+function blockWorldKey(blueprint: Blueprint, b: BlueprintBlock): string {
+  const origin = blueprint.origin || { x: 0, y: 0, z: 0 };
+  const w = b.world || { x: origin.x + b.x, y: origin.y + b.y, z: origin.z + b.z };
+  return `${Math.round(w.x)},${Math.round(w.y)},${Math.round(w.z)}`;
+}
 
 const MATERIAL_COLORS: Record<string, string> = {
   stone_bricks: '#8a8d91',
@@ -66,7 +80,7 @@ function blockKey(b: { x: number; y: number; z: number }) {
 
 function IsometricView({
   blueprint, visibleMaterials, selectedLayer, selected, onSelectBlock, yaw, zoom, pan, showGrid, showAxes, showTerrain,
-  onDragStateChange,
+  guide,
 }: {
   blueprint: Blueprint;
   visibleMaterials: Set<string>;
@@ -79,7 +93,7 @@ function IsometricView({
   showGrid: boolean;
   showAxes: boolean;
   showTerrain: boolean;
-  onDragStateChange?: (dragging: boolean) => void;
+  guide?: GuideHighlight | null;
 }) {
   const { width, height, depth } = blueprint.dimensions;
   const unit = Math.max(6, Math.min(22, 460 / Math.max(width + depth, height * 1.35, 1))) * zoom;
@@ -104,6 +118,11 @@ function IsometricView({
   const blocks = useMemo(() => blueprint.blocks
     .filter((b) => visibleMaterials.has(b.material_id))
     .filter((b) => selectedLayer === null || b.y === selectedLayer)
+    .filter((b) => {
+      if (!guide) return true;
+      const k = blockWorldKey(blueprint, b);
+      return guide.newKeys.has(k) || guide.doneKeys.has(k);
+    })
     .slice()
     .sort((a, b) => {
       const pa = rotate(a.x + 0.5, a.y + 0.5, a.z + 0.5);
@@ -185,22 +204,27 @@ function IsometricView({
         const base = colorFor(b.material_id);
         const ws = b.world || { x: origin.x + b.x, y: origin.y + b.y, z: origin.z + b.z };
         const isSel = blockKey(b) === selectedKey;
-        const isFill = terrainFill.has(worldKey(ws.x, ws.y, ws.z)) || b.phase === 'phase_terrain';
-        const isCut = terrainCut.has(worldKey(ws.x, ws.y, ws.z));
+        const wKey = worldKey(ws.x, ws.y, ws.z);
+        const isNew = !!guide && guide.newKeys.has(wKey);
+        const isDone = !!guide && guide.doneKeys.has(wKey);
+        const isFill = terrainFill.has(wKey) || b.phase === 'phase_terrain';
+        const isCut = terrainCut.has(wKey);
         const { x, y, z } = b;
         const top = [project(x, y + 1, z), project(x + 1, y + 1, z), project(x + 1, y + 1, z + 1), project(x, y + 1, z + 1)];
         const left = [project(x, y, z + 1), project(x, y + 1, z + 1), project(x + 1, y + 1, z + 1), project(x + 1, y, z + 1)];
         const right = [project(x + 1, y, z), project(x + 1, y + 1, z), project(x + 1, y + 1, z + 1), project(x + 1, y, z + 1)];
+        const guideStroke = isNew ? '#5eead4' : isCut ? '#ff3547' : isFill ? '#f2bd58' : '#151922';
+        const faceOpacity = guide ? (isNew ? 1 : isDone ? 0.5 : 1) : 1;
         return (
           <g
             key={blockKey(b)}
-            opacity={b.confidence !== undefined && b.confidence < 0.5 ? 0.4 : 1}
+            opacity={(b.confidence !== undefined && b.confidence < 0.5 ? 0.4 : 1) * faceOpacity}
             onClick={(e) => { e.stopPropagation(); onSelectBlock?.(b); }}
             style={{ cursor: onSelectBlock ? 'pointer' : 'default' }}
           >
-            <polygon points={left.map(toSvg).join(' ')} fill={shade(base, -28)} stroke={isSel ? '#fff' : isCut ? '#ff3547' : isFill ? '#f2bd58' : '#151922'} strokeOpacity={isSel || isCut || isFill ? 1 : 0.42} strokeWidth={isSel ? 1.5 : 0.6} />
-            <polygon points={right.map(toSvg).join(' ')} fill={shade(base, -45)} stroke={isSel ? '#fff' : '#151922'} strokeOpacity={isSel ? 1 : 0.42} strokeWidth={isSel ? 1.5 : 0.6} />
-            <polygon points={top.map(toSvg).join(' ')} fill={base} stroke={isSel ? '#fff' : isCut ? '#ff3547' : isFill ? '#f2bd58' : '#151922'} strokeOpacity={isSel ? 1 : 0.45} strokeWidth={isSel ? 2 : 0.6} />
+            <polygon points={left.map(toSvg).join(' ')} fill={shade(base, -28)} stroke={isSel ? '#fff' : guideStroke} strokeOpacity={isSel || isNew || isCut || isFill ? 1 : 0.42} strokeWidth={isSel ? 1.5 : isNew ? 1.4 : 0.6} />
+            <polygon points={right.map(toSvg).join(' ')} fill={shade(base, -45)} stroke={isSel ? '#fff' : isNew ? '#5eead4' : '#151922'} strokeOpacity={isSel || isNew ? 1 : 0.42} strokeWidth={isSel ? 1.5 : isNew ? 1.4 : 0.6} />
+            <polygon points={top.map(toSvg).join(' ')} fill={base} stroke={isSel ? '#fff' : guideStroke} strokeOpacity={isSel || isNew || isCut || isFill ? 1 : 0.45} strokeWidth={isSel ? 2 : isNew ? 2 : 0.6} />
           </g>
         );
       })}
@@ -229,7 +253,7 @@ function PaletteLegend({ blueprint, hiddenMaterials, toggleMaterial }: {
 }
 
 function TopView({
-  blueprint, visibleMaterials, layer, selected, onSelectBlock, showTerrain,
+  blueprint, visibleMaterials, layer, selected, onSelectBlock, showTerrain, guide,
 }: {
   blueprint: Blueprint;
   visibleMaterials: Set<string>;
@@ -237,10 +261,18 @@ function TopView({
   selected?: BlueprintBlock | null;
   onSelectBlock?: (block: BlueprintBlock | null) => void;
   showTerrain: boolean;
+  guide?: GuideHighlight | null;
 }) {
   const { width, depth } = blueprint.dimensions;
   const cell = Math.max(12, Math.min(34, 560 / Math.max(width, depth, 1)));
-  const blocks = new Map(blueprint.blocks.filter((b) => b.y === layer && visibleMaterials.has(b.material_id)).map((b) => [`${b.x},${b.z}`, b]));
+  const blocks = new Map(blueprint.blocks
+    .filter((b) => b.y === layer && visibleMaterials.has(b.material_id))
+    .filter((b) => {
+      if (!guide) return true;
+      const k = blockWorldKey(blueprint, b);
+      return guide.newKeys.has(k) || guide.doneKeys.has(k);
+    })
+    .map((b) => [`${b.x},${b.z}`, b]));
   const pad = 26;
   const selectedKey = selected ? blockKey(selected) : '';
   const origin = blueprint.origin || { x: 0, y: 0, z: 0 };
@@ -254,6 +286,9 @@ function TopView({
       {Array.from({ length: depth }, (_, z) => Array.from({ length: width }, (_, x) => {
         const block = blocks.get(`${x},${z}`);
         const isSel = block ? blockKey(block) === selectedKey : false;
+        const bKey = block ? blockWorldKey(blueprint, block) : '';
+        const isNew = !!guide && !!block && guide.newKeys.has(bKey);
+        const isDone = !!guide && !!block && guide.doneKeys.has(bKey);
         const wx = Math.round(origin.x + x);
         const wz = Math.round(origin.z + z);
         const cut = showTerrain && terrainCut.has(`${wx},${wz}`);
@@ -262,8 +297,9 @@ function TopView({
           <g key={`${x},${z}`} onClick={() => onSelectBlock?.(block || null)} style={{ cursor: block ? 'pointer' : 'default' }}>
             <rect x={pad + x * cell} y={pad + z * cell} width={cell - 1} height={cell - 1} rx="1.5"
               fill={block ? colorFor(block.material_id) : cut ? 'rgba(255,53,71,.22)' : fill ? 'rgba(242,189,88,.16)' : 'transparent'}
-              stroke={isSel ? '#fff' : block ? '#151922' : 'currentColor'}
-              strokeOpacity={isSel ? 1 : block ? 0.5 : 0.22} strokeWidth={isSel ? 2 : 0.6} />
+              opacity={isDone ? 0.55 : 1}
+              stroke={isSel ? '#fff' : isNew ? '#5eead4' : block ? '#151922' : 'currentColor'}
+              strokeOpacity={isSel || isNew ? 1 : block ? 0.5 : 0.22} strokeWidth={isSel || isNew ? 2 : 0.6} />
             {block && cell >= 20 && <text x={pad + x * cell + cell / 2} y={pad + z * cell + cell / 2 + 3} textAnchor="middle" fontSize="7" fill="#fff" opacity=".85" fontFamily="monospace">{x},{z}</text>}
           </g>
         );
@@ -274,13 +310,14 @@ function TopView({
 }
 
 function ElevationView({
-  blueprint, visibleMaterials, side, selected, onSelectBlock,
+  blueprint, visibleMaterials, side, selected, onSelectBlock, guide,
 }: {
   blueprint: Blueprint;
   visibleMaterials: Set<string>;
   side: 'front' | 'side';
   selected?: BlueprintBlock | null;
   onSelectBlock?: (block: BlueprintBlock | null) => void;
+  guide?: GuideHighlight | null;
 }) {
   const { width, height, depth } = blueprint.dimensions;
   const horizontal = side === 'front' ? width : depth;
@@ -290,6 +327,10 @@ function ElevationView({
   const cells = new Map<string, BlueprintBlock>();
   for (const b of blueprint.blocks) {
     if (!visibleMaterials.has(b.material_id)) continue;
+    if (guide) {
+      const gk = blockWorldKey(blueprint, b);
+      if (!guide.newKeys.has(gk) && !guide.doneKeys.has(gk)) continue;
+    }
     const h = side === 'front' ? b.x : b.z;
     const key = `${h},${b.y}`;
     const prev = cells.get(key);
@@ -305,10 +346,13 @@ function ElevationView({
         return Array.from({ length: horizontal }, (_, h) => {
           const b = cells.get(`${h},${y}`);
           const isSel = b ? blockKey(b) === selectedKey : false;
+          const bKey = b ? blockWorldKey(blueprint, b) : '';
+          const isNew = !!guide && !!b && guide.newKeys.has(bKey);
+          const isDone = !!guide && !!b && guide.doneKeys.has(bKey);
           return (
             <rect key={`${h},${y}`} x={pad + h * cell} y={pad + row * cell} width={cell - 1} height={cell - 1} rx="1.5"
-              fill={b ? colorFor(b.material_id) : 'transparent'} stroke={isSel ? '#fff' : 'currentColor'}
-              strokeOpacity={b ? (isSel ? 1 : 0.25) : 0.12} strokeWidth={isSel ? 2 : 0.6}
+              fill={b ? colorFor(b.material_id) : 'transparent'} opacity={isDone ? 0.55 : 1} stroke={isSel ? '#fff' : isNew ? '#5eead4' : 'currentColor'}
+              strokeOpacity={isSel || isNew ? 1 : b ? 0.25 : 0.12} strokeWidth={isSel || isNew ? 2 : 0.6}
               style={{ cursor: b ? 'pointer' : 'default' }} onClick={() => onSelectBlock?.(b || null)} />
           );
         });
@@ -317,7 +361,7 @@ function ElevationView({
   );
 }
 
-export default function BlueprintPreview({ blueprint, className = '', selected = null, onSelectBlock }: Props) {
+export default function BlueprintPreview({ blueprint, className = '', selected = null, onSelectBlock, guide = null }: Props) {
   const [view, setView] = useState<BlueprintView>('3d');
   const [yaw, setYaw] = useState(35);
   const [zoom, setZoom] = useState(1);
@@ -335,6 +379,9 @@ export default function BlueprintPreview({ blueprint, className = '', selected =
     [blueprint.material_totals, hiddenMaterials],
   );
   const maxLayer = Math.max(0, blueprint.dimensions.height - 1);
+  useEffect(() => {
+    if (guide && guide.layer !== undefined) setLayer(Math.min(Math.max(0, guide.layer), maxLayer));
+  }, [guide?.layer, guide?.label, maxLayer]);
   const safeLayer = Math.min(layer, maxLayer);
   const toggleMaterial = (id: string) => setHiddenMaterials((old) => {
     const next = new Set(old);
@@ -357,6 +404,13 @@ export default function BlueprintPreview({ blueprint, className = '', selected =
           <h3 className="mt-0.5 text-sm font-semibold text-white">
             {blueprint.dimensions.width} × {blueprint.dimensions.height} × {blueprint.dimensions.depth} blocks · {blueprint.blocks.length} voxels
           </h3>
+          {guide && (
+            <div className="mt-1 inline-flex flex-wrap items-center gap-2 rounded border border-signal/30 bg-signal/10 px-2 py-0.5 text-[10px] text-teal-100">
+              <span className="font-semibold">Guide · {guide.label || 'current step'}</span>
+              <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-signal" /> {guide.newKeys.size} new</span>
+              <span className="text-teal-200/70">completed: {guide.doneKeys.size} (dimmed)</span>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap rounded-lg border border-ink-700 p-1" role="group" aria-label="Blueprint view">
           {viewButton('3d', '3D orbit')}
@@ -414,6 +468,7 @@ export default function BlueprintPreview({ blueprint, className = '', selected =
                   selected={selected}
                   onSelectBlock={(b) => { if (!dragRef.current?.moved) onSelectBlock?.(b); }}
                   yaw={yaw} zoom={zoom} pan={pan} showGrid={showGrid} showAxes={showAxes} showTerrain={showTerrain}
+                  guide={guide}
                 />
               </div>
               <div className="mt-1 text-[10px] text-ink-500">Drag to orbit · Shift+drag to pan · click a block to select · double-click empty space to clear. Wheel scrolls the page.</div>
@@ -427,11 +482,11 @@ export default function BlueprintPreview({ blueprint, className = '', selected =
                 <input aria-label="Select layer for top view" type="range" min={0} max={maxLayer} value={safeLayer} onChange={(e) => setLayer(Number(e.target.value))} className="min-w-[140px] flex-1" />
                 <label className="flex items-center gap-1"><input type="checkbox" checked={showTerrain} onChange={(e) => setShowTerrain(e.target.checked)} /> Show terrain changes</label>
               </div>
-              <div className="min-h-[300px] flex-1"><TopView blueprint={blueprint} visibleMaterials={visibleMaterials} layer={safeLayer} selected={selected} onSelectBlock={onSelectBlock} showTerrain={showTerrain} /></div>
+              <div className="min-h-[300px] flex-1"><TopView blueprint={blueprint} visibleMaterials={visibleMaterials} layer={safeLayer} selected={selected} onSelectBlock={onSelectBlock} showTerrain={showTerrain} guide={guide} /></div>
             </div>
           )}
           {(view === 'front' || view === 'side') && (
-            <div className="min-h-[300px]"><ElevationView blueprint={blueprint} visibleMaterials={visibleMaterials} side={view} selected={selected} onSelectBlock={onSelectBlock} /></div>
+            <div className="min-h-[300px]"><ElevationView blueprint={blueprint} visibleMaterials={visibleMaterials} side={view} selected={selected} onSelectBlock={onSelectBlock} guide={guide} /></div>
           )}
         </div>
         <aside className="space-y-3 border-t border-ink-700 p-3 lg:border-l lg:border-t-0">

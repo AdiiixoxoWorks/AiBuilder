@@ -67,6 +67,9 @@ All endpoints except `GET /health`, `GET /session` and `POST /pair` require the 
 | POST | `/projects/{id}/blueprint/regenerate` | `{scope: all\|layer\|section\|palette\|roof\|foundation, layer?, section?, palette?, orientation?, dimensions?, roof_style?, note?}` |
 | GET | `/projects/{id}/blueprints` | Version summaries (newest first) and latest |
 | GET | `/projects/{id}/blueprints/{blueprint_id}` | Full saved version snapshot (used by Restore) |
+| GET | `/projects/{id}/checklist-progress` | Saved material gathering progress: `progress`, `total_required`, `total_gathered`, `percent` |
+| PATCH | `/projects/{id}/checklist-progress` | `{material_id, gathered}` → save count (0 clears the row). `400 checklist_invalid` for unknown material or count above requirement; `409 blueprint_missing` when no blueprint exists |
+| POST | `/projects/{id}/checklist-progress/reset` | Clear all saved gathering progress for the project |
 | POST | `/projects/{id}/blueprint/approve` | `{note?}` → approve current blueprint and plan; `409 blueprint_stale` if mismatched |
 | GET | `/projects/{id}/terrain` | Terrain survey and summary (`confirmed`/`estimated`/`unknown`, `complete`, protected count) |
 | PUT | `/projects/{id}/terrain` | Save observations, protected areas, location, footprint_origin, max_cut, max_fill, floor_offset, strategy. Errors: `terrain_invalid` |

@@ -609,6 +609,13 @@ class TerrainOptions(BaseModel):
     orientation: Literal["north", "south", "east", "west"] | None = None
 
 
+class ChecklistProgressUpdate(BaseModel):
+    model_config = MODEL_CONFIG
+
+    material_id: str = Field(min_length=1, max_length=80)
+    gathered: int = Field(ge=0, le=1_000_000)
+
+
 class BlueprintGenerateRequest(BaseModel):
     model_config = MODEL_CONFIG
 

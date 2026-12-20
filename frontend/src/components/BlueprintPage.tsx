@@ -5,7 +5,7 @@ import {
 import { get, patch, post, put } from '../api';
 import type { Blueprint, BlueprintBlock, BlueprintSummary, TerrainObservation, TerrainSurvey } from '../blueprint';
 import { materialLabel } from '../blueprint';
-import BlueprintPreview from './BlueprintPreview';
+import BlueprintPreview, { type GuideHighlight } from './BlueprintPreview';
 import { Badge, EmptyState, ErrorBanner, KV, Panel, Spinner } from '../ui';
 
 const COMMON_MATERIALS = [
@@ -42,6 +42,13 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
   const [localError, setLocalError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Step guide and saved material checklist progress
+  const [guideEnabled, setGuideEnabled] = useState(true);
+  const [guideIndex, setGuideIndex] = useState(0);
+  const [checklistProgress, setChecklistProgress] = useState<Record<string, number>>({});
+  const [checklistDrafts, setChecklistDrafts] = useState<Record<string, string>>({});
+  const [checklistBusy, setChecklistBusy] = useState<string | null>(null);
 
   // Generation form
   const [mode, setMode] = useState<'exact' | 'terrain'>('exact');
@@ -89,13 +96,16 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
   const loadAll = useCallback(async (projectId: string) => {
     setLoading(true);
     try {
-      const [bpRes, verRes, terrainRes] = await Promise.all([
+      const [bpRes, verRes, terrainRes, progressRes] = await Promise.all([
         get(`/projects/${projectId}/blueprint`).catch(() => null),
         get(`/projects/${projectId}/blueprints`).catch(() => ({ blueprints: [] })),
         get(`/projects/${projectId}/terrain`).catch(() => null),
+        get(`/projects/${projectId}/checklist-progress`).catch(() => null),
       ]);
       const bp: Blueprint | null = bpRes?.blueprint || null;
       setBlueprint(bp);
+      setChecklistProgress(progressRes?.progress || {});
+      setChecklistDrafts({});
       setVersions(verRes?.blueprints || []);
       if (bp) {
         setMode(bp.construction_mode === 'terrain' ? 'terrain' : 'exact');
@@ -180,6 +190,46 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
     }
   };
 
+  // Placement steps with parsed world coordinates. Each step maps to blueprint voxel keys.
+  const guideSteps = useMemo(() => {
+    const steps = (detail?.plan?.steps || []) as any[];
+    return steps
+      .filter((s) => s?.action?.action_type === 'place_at_crosshair')
+      .map((step, ordinal) => {
+        const keys: string[] = [];
+        const hint = String(step.target_hint || step.action?.parameters?.target_hint || '');
+        const re = /X=\s*(-?\d+),\s*Y=\s*(-?\d+),\s*Z=\s*(-?\d+)/g;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(hint))) keys.push(`${match[1]},${match[2]},${match[3]}`);
+        return { step, ordinal, keys };
+      })
+      .filter((s) => s.keys.length > 0);
+  }, [detail?.plan]);
+  const blockByWorld = useMemo(() => {
+    const map = new Map<string, BlueprintBlock>();
+    for (const b of blueprint?.blocks || []) {
+      const w = b.world || { x: blueprint!.origin.x + b.x, y: blueprint!.origin.y + b.y, z: blueprint!.origin.z + b.z };
+      map.set(`${Math.round(w.x)},${Math.round(w.y)},${Math.round(w.z)}`, b);
+    }
+    return map;
+  }, [blueprint]);
+  const guideKey = `${pid || ''}:${blueprint?.blueprint_id || ''}:${detail?.plan?.id || ''}:${guideSteps.length}`;
+  useEffect(() => {
+    setGuideIndex(0);
+    setChecklistDrafts({});
+  }, [guideKey]);
+  const safeGuideIndex = Math.min(guideIndex, Math.max(0, guideSteps.length - 1));
+  const currentGuideStep = guideSteps[safeGuideIndex] || null;
+  const currentGuideBlocks = currentGuideStep
+    ? currentGuideStep.keys.map((k) => blockByWorld.get(k)).filter((b): b is BlueprintBlock => !!b)
+    : [];
+  const guideHighlight: GuideHighlight | null = guideEnabled && currentGuideStep ? {
+    newKeys: new Set(currentGuideStep.keys),
+    doneKeys: new Set(guideSteps.slice(0, safeGuideIndex).flatMap((s) => s.keys)),
+    layer: currentGuideBlocks[0]?.y ?? 0,
+    label: `Step ${safeGuideIndex + 1}/${guideSteps.length}`,
+  } : null;
+
   if (!project) {
     return <EmptyState icon={<Box size={32} />} title="No active project" text="Create or select a project first. Then generate and edit its voxel blueprint here." action={<button className="btn btn-primary" onClick={onOpenNewBuild}><Plus size={15} /> New Build</button>} />;
   }
@@ -191,6 +241,63 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
     : (blueprint?.material_totals || []).map((m) => ({ ...m, required: m.count, stack_size: 64, stacks: Math.floor(m.count / 64), remainder: m.count % 64, material_id: m.material_id }));
   const planMaterials = detail?.plan?.materials || [];
   const paletteChoices = useMemo(() => Array.from(new Set([...(blueprint?.material_totals || []).map((m) => m.material_id), ...COMMON_MATERIALS])), [blueprint]);
+  const totalRequired = materials.reduce((n: number, m: any) => n + (Number(m.required) || 0), 0);
+  const totalGathered = materials.reduce((n: number, m: any) => n + Math.min(Number(m.required) || 0, Math.max(0, Number(checklistProgress[m.material_id]) || 0)), 0);
+  const progressPercent = totalRequired ? Math.round((100 * totalGathered) / totalRequired) : 0;
+
+  const commitChecklist = async (materialId: string, rawValue: number) => {
+    const id = String(materialId).replace('minecraft:', '');
+    const item = materials.find((m: any) => m.material_id === id);
+    const required = Number(item?.required) || 0;
+    const value = Math.max(0, Math.min(required, Math.floor(Number(rawValue) || 0)));
+    const prevValue = Number(checklistProgress[id]) || 0;
+    if (value === prevValue) {
+      setChecklistDrafts((d) => { const next = { ...d }; delete next[id]; return next; });
+      return;
+    }
+    setChecklistProgress((p) => {
+      const next = { ...p };
+      if (value > 0) next[id] = value; else delete next[id];
+      return next;
+    });
+    setChecklistDrafts((d) => { const next = { ...d }; delete next[id]; return next; });
+    setChecklistBusy(id);
+    try {
+      const res = await patch(`/projects/${pid}/checklist-progress`, { material_id: id, gathered: value });
+      if (res?.progress) setChecklistProgress(res.progress);
+    } catch (err: any) {
+      setChecklistProgress((p) => {
+        const next = { ...p };
+        if (prevValue > 0) next[id] = prevValue; else delete next[id];
+        return next;
+      });
+      setChecklistDrafts((d) => ({ ...d, [id]: String(prevValue) }));
+      const msg = err?.message || 'Could not save checklist progress.';
+      setLocalError(msg);
+      onError?.(msg);
+    } finally {
+      setChecklistBusy((current) => (current === id ? null : current));
+    }
+  };
+
+  const resetChecklist = async () => {
+    if (!pid) return;
+    if (!window.confirm('Reset all gathering progress for this project? The blueprint counts stay the same.')) return;
+    setChecklistBusy('__reset__');
+    try {
+      const res = await post(`/projects/${pid}/checklist-progress/reset`, {});
+      setChecklistProgress(res?.progress || {});
+      setChecklistDrafts({});
+      setNotice('Material checklist progress reset.');
+      onToast?.('Material checklist progress reset.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not reset checklist progress.';
+      setLocalError(msg);
+      onError?.(msg);
+    } finally {
+      setChecklistBusy(null);
+    }
+  };
 
   const generate = () => run('blueprint-generate', async () => {
     const body: any = {
@@ -545,7 +652,44 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
         <>
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div className="space-y-4">
-              <BlueprintPreview blueprint={blueprint} selected={selected} onSelectBlock={setSelected} />
+              <Panel kicker="Build guide" title="Step-by-step placement guide" icon={<Layers size={15} className="text-mcb-400" />} bodyClass="space-y-3 p-4"
+                right={<label className="flex items-center gap-1.5 text-[11px] text-ink-300"><input type="checkbox" checked={guideEnabled} onChange={(e) => setGuideEnabled(e.target.checked)} /> Highlight current step</label>}>
+                {guideSteps.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-400">
+                    <span>No placement steps yet. Generate the blueprint plan to get ordered placement steps.</span>
+                    {onOpenPlan && <button className="btn btn-sm" onClick={onOpenPlan}>Open plan</button>}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button className="btn btn-sm" onClick={() => setGuideIndex((i) => Math.max(0, Math.min(i, guideSteps.length - 1) - 1))} disabled={safeGuideIndex <= 0}>Previous</button>
+                      <button className="btn btn-sm btn-primary" onClick={() => setGuideIndex((i) => Math.min(guideSteps.length - 1, Math.max(i, 0) + 1))} disabled={safeGuideIndex >= guideSteps.length - 1}>Next step</button>
+                      <select aria-label="Select guide step" className="select min-w-[200px] flex-1 text-xs" value={safeGuideIndex} onChange={(e) => setGuideIndex(Number(e.target.value))}>
+                        {guideSteps.map((s, i) => <option key={s.step.id || i} value={i}>{i + 1}. {s.step.title}</option>)}
+                      </select>
+                      <Badge tone={safeGuideIndex >= guideSteps.length - 1 ? 'green' : 'cyan'}>{totalGathered}/{totalRequired} materials · step {safeGuideIndex + 1} of {guideSteps.length}</Badge>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-ink-800"><div className="h-full rounded-full bg-mcb-400 transition-all" style={{ width: `${guideSteps.length ? Math.round((safeGuideIndex / guideSteps.length) * 100) : 0}%` }} /></div>
+                    {currentGuideStep && (
+                      <div className="rounded-lg border border-ink-700 bg-ink-900/50 p-3">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <Badge tone="cyan">{currentGuideStep.step.phase_id || 'placement'}</Badge>
+                          <span className="font-semibold text-white">{currentGuideStep.step.title}</span>
+                          <span className="font-mono text-[10px] text-teal-200">{currentGuideBlocks.length} new block(s) highlighted</span>
+                        </div>
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-300">{currentGuideStep.step.description}</p>
+                        <div className="mt-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                          {currentGuideStep.keys.map((k) => <span key={k} className="rounded border border-signal/30 bg-signal/10 px-1.5 py-0.5 font-mono text-[10px] text-teal-100">{k}</span>)}
+                        </div>
+                      </div>
+                    )}
+                    <div className="text-[10px] leading-relaxed text-ink-500">
+                      Guide mode shows only blocks for the current step (outlined in teal) and blocks from earlier steps (dimmed). Future blocks stay hidden. The layer follows the current step; use the preview layer slider to inspect a lower completed layer. Turn off "Highlight current step" to show the full blueprint again.
+                    </div>
+                  </>
+                )}
+              </Panel>
+              <BlueprintPreview blueprint={blueprint} selected={selected} onSelectBlock={setSelected} guide={guideHighlight} />
               <Panel kicker="Step 2" title="Block inspector & edit" icon={<Pencil size={15} className="text-mcb-400" />} bodyClass="space-y-3 p-4"
                 right={
                   <div className="flex items-center gap-1">
@@ -659,17 +803,57 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
 
           {/* ------------------------------------------------ materials */}
           <Panel kicker="Exact counts" title="Material checklist" icon={<Package size={15} className="text-mcb-400" />} bodyClass="p-0"
-            right={<Badge tone="cyan">{materials.reduce((n, m: any) => n + (m.required || 0), 0)} blocks · {materials.length} types</Badge>}>
-            <div className="max-h-[360px] overflow-auto">
-              <table className="w-full min-w-[720px] border-collapse">
-                <thead className="sticky top-0 bg-ink-900/95"><tr><th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Material</th><th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Required</th><th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Stacks</th><th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Remainder</th><th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Role / category</th><th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Reserve recommendation</th><th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Plan status</th></tr></thead>
+            right={
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={progressPercent >= 100 && totalRequired > 0 ? 'green' : 'cyan'}>{totalGathered} / {totalRequired} gathered · {progressPercent}%</Badge>
+                <Badge tone="muted">{materials.length} types</Badge>
+                <button className="btn btn-sm btn-ghost" onClick={resetChecklist} disabled={checklistBusy === '__reset__' || totalGathered === 0} title="Clear all gathered counts for this project">{checklistBusy === '__reset__' ? <Spinner /> : <RotateCcw size={12} />} Reset all</button>
+              </div>
+            }>
+            <div className="border-b border-ink-700/70 px-3 py-2.5">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-ink-300"><span>Saved gathering progress for blueprint v{blueprint.version}</span><span className="font-mono">{progressPercent}% · {Math.max(0, totalRequired - totalGathered)} blocks remaining</span></div>
+              <div className="h-2 overflow-hidden rounded-full bg-ink-800"><div className="h-full rounded-full bg-signal transition-all" style={{ width: `${Math.min(100, progressPercent)}%` }} /></div>
+            </div>
+            <div className="max-h-[420px] overflow-auto">
+              <table className="w-full min-w-[980px] border-collapse">
+                <thead className="sticky top-0 z-10 bg-ink-900/95"><tr>
+                  <th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Material</th>
+                  <th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Gathered</th>
+                  <th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Required</th>
+                  <th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Remaining</th>
+                  <th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Stacks</th>
+                  <th className="px-2.5 py-2 text-right font-mono text-[10px] uppercase tracking-wider text-ink-300">Remainder</th>
+                  <th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Role / category</th>
+                  <th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Reserve recommendation</th>
+                  <th className="px-2.5 py-2 text-left font-mono text-[10px] uppercase tracking-wider text-ink-300">Plan status</th>
+                </tr></thead>
                 <tbody>
                   {materials.map((m: any) => {
                     const planLine = planMaterials.find((p: any) => String(p.material_id).replace('minecraft:', '') === m.material_id);
+                    const required = Number(m.required) || 0;
+                    const gathered = Math.min(required, Math.max(0, Number(checklistProgress[m.material_id]) || 0));
+                    const remaining = Math.max(0, required - gathered);
+                    const done = required > 0 && gathered >= required;
+                    const draft = checklistDrafts[m.material_id];
+                    const saving = checklistBusy === m.material_id;
                     return (
-                      <tr key={m.material_id} className="border-t border-ink-700/60">
+                      <tr key={m.material_id} className={`border-t border-ink-700/60 ${done ? 'bg-signal/5' : ''}`}>
                         <td className="px-2.5 py-2 text-xs"><div className="font-medium text-white">{m.name || materialLabel(m.material_id)}</div><div className="font-mono text-[10px] text-ink-500">{m.material_id}</div></td>
+                        <td className="px-2.5 py-2 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <input type="checkbox" checked={done} onChange={(e) => commitChecklist(m.material_id, e.target.checked ? required : 0)} disabled={saving || required === 0} aria-label={`Mark ${materialLabel(m.material_id)} fully gathered`} title={done ? 'All gathered — uncheck to clear' : 'Mark all as gathered'} />
+                            <input type="number" min={0} max={required} value={draft !== undefined ? draft : String(gathered)} disabled={saving || required === 0}
+                              aria-label={`Gathered count for ${materialLabel(m.material_id)}`}
+                              className="input h-7 w-20 px-1.5 py-0.5 font-mono text-xs"
+                              onChange={(e) => setChecklistDrafts((d) => ({ ...d, [m.material_id]: e.target.value }))}
+                              onBlur={(e) => commitChecklist(m.material_id, e.target.value === '' ? 0 : Number(e.target.value))}
+                              onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
+                            <span className="text-[10px] text-ink-500">/ {required}</span>
+                            {saving && <Spinner />}
+                          </div>
+                        </td>
                         <td className="px-2.5 py-2 text-right font-mono text-xs font-bold text-white">{m.required}</td>
+                        <td className={`px-2.5 py-2 text-right font-mono text-xs ${remaining === 0 ? 'text-teal-300' : 'text-amber-200'}`}>{remaining}</td>
                         <td className="px-2.5 py-2 text-right font-mono text-xs text-ink-100">{m.stacks}</td>
                         <td className="px-2.5 py-2 text-right font-mono text-xs text-ink-100">{m.remainder}</td>
                         <td className="px-2.5 py-2 text-xs text-ink-300"><Badge tone="muted">{m.role || 'material'}</Badge>{m.category && <div className="mt-0.5 text-[10px] text-ink-500">{m.category}</div>}</td>
@@ -682,7 +866,7 @@ export function BlueprintPage({ detail, busy, setBusy, onRefreshAll, onToast, on
               </table>
             </div>
             <div className="border-t border-ink-700/70 px-3 py-2 text-[10px] leading-relaxed text-ink-500">
-              Required counts are exact voxel counts from blueprint v{blueprint.version}. Stack sizes use item rules (for example signs 16, buckets and tools 1, most blocks 64). Reserve amounts are optional suggestions and are not included in Required. Manual inventory confirmation and gathering progress are in the Materials console; inventory is never detected automatically.
+              Required counts are exact voxel counts from blueprint v{blueprint.version}. Gathered counts are saved per project and survive page reloads. When the blueprint changes, counts are kept up to the new requirement; progress for removed materials is dropped. Reset all clears progress for this project. Inventory is never detected automatically; this checklist is manual.
             </div>
           </Panel>
         </>

@@ -165,6 +165,18 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_blueprints_project ON blueprints(project_id, version);
         """,
     ),
+    (
+        3,
+        """
+        CREATE TABLE IF NOT EXISTS material_checklist_progress (
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            material_id TEXT NOT NULL,
+            gathered INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, material_id)
+        );
+        """,
+    ),
 ]
 
 
@@ -799,6 +811,49 @@ class Database:
             (project_id, dumps(stored), now),
         )
         return stored
+
+    # ---- material checklist progress ---------------------------------------
+    def get_checklist_progress(self, project_id: str) -> dict[str, int]:
+        rows = self.query(
+            "SELECT material_id, gathered FROM material_checklist_progress WHERE project_id = ?",
+            (project_id,),
+        )
+        return {str(r["material_id"]): int(r["gathered"] or 0) for r in rows}
+
+    def set_checklist_progress(self, project_id: str, material_id: str, gathered: int) -> None:
+        now = now_iso()
+        if int(gathered) <= 0:
+            self.execute(
+                "DELETE FROM material_checklist_progress WHERE project_id = ? AND material_id = ?",
+                (project_id, material_id),
+            )
+            return
+        self.execute(
+            "INSERT INTO material_checklist_progress (project_id, material_id, gathered, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(project_id, material_id) DO UPDATE SET gathered = excluded.gathered, updated_at = excluded.updated_at",
+            (project_id, material_id, int(gathered), now),
+        )
+
+    def reset_checklist_progress(self, project_id: str) -> None:
+        self.execute("DELETE FROM material_checklist_progress WHERE project_id = ?", (project_id,))
+
+    def prune_checklist_progress(self, project_id: str, required_by_material: dict[str, int]) -> None:
+        """Drop progress for removed materials and clamp counts above the new requirement."""
+        rows = self.query(
+            "SELECT material_id, gathered FROM material_checklist_progress WHERE project_id = ?",
+            (project_id,),
+        )
+        for row in rows:
+            mid = str(row["material_id"])
+            if mid not in required_by_material:
+                self.execute(
+                    "DELETE FROM material_checklist_progress WHERE project_id = ? AND material_id = ?",
+                    (project_id, mid),
+                )
+                continue
+            required = int(required_by_material[mid])
+            if int(row["gathered"] or 0) > required:
+                self.set_checklist_progress(project_id, mid, required)
 
     # ---- settings ----------------------------------------------------------
     def get_setting(self, key: str, default: Any = None) -> Any:

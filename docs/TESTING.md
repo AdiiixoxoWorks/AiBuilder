@@ -10,7 +10,7 @@ Command:
 cd backend && ../.venv/bin/python -m pytest tests -q
 ```
 
-Result: **87 passed, 1 skipped, 0 failed** (warnings only: Starlette TestClient httpx deprecation and Pillow `getdata` deprecation). The skipped test is the opt-in live NVIDIA test.
+Result: **89 passed, 1 skipped, 0 failed** (warnings only: Starlette TestClient httpx deprecation and Pillow `getdata` deprecation). The skipped test is the opt-in live NVIDIA test.
 
 All tests use the watermarked `FakeBackend` and temporary data folders. No real mouse/keyboard input is sent and no external service is called.
 
@@ -23,7 +23,7 @@ All tests use the watermarked `FakeBackend` and temporary data folders. No real 
 | `tests/test_survival.py` | 4 | Readiness requires confirmed finish lines, gathering approval requires attestation, Survival job blocked until ready, Creative rejects gathering/ready |
 | `tests/test_chat_security.py` | 8 | Chat cannot approve plan, low-confidence voice clarification, chat "stop" latches emergency stop, "stop speaking" is audio-only, materials/revision chat, provider API key never returned/logged/exported, log redaction, settings validation and calibration bounds |
 | `tests/test_nvidia_provider.py` | 8 | NVIDIA NIM defaults/headers, missing key reported without network, text-only image rejection, external image consent block, request body omits `response_format` and sends images only when allowed, catalog/settings API, API key stored but never returned/logged, provider test without key does not call network |
-| `tests/test_blueprint_pipeline.py` | 26 | Deterministic blueprint drives plan materials/steps and foundation-first order; exact corners, negative coordinates, inclusive bounds, height override rejection, north/south/east/west transform and front tests; edits/regeneration/rebuild recalculate materials and reset approval; version list/snapshot/restore; imported blueprint validation; terrain survey validation, honest location capture, footprint evaluation, protected cells, stepped fill vs support pillars, fill/excavation limits, approval-gated removal steps, unknown cells lower confidence; mocked AI proposal accepted/rejected, provider rate-limit and missing-key errors without substitution; bootstrap/detail contract; full simulated job completion from blueprint plan with exact-coordinate placement approvals and restart persistence |
+| `tests/test_blueprint_pipeline.py` | 27 | Deterministic blueprint drives plan materials/steps and foundation-first order; exact corners, negative coordinates, inclusive bounds, height override rejection, north/south/east/west transform and front tests; edits/regeneration/rebuild recalculate materials and reset approval; version list/snapshot/restore; imported blueprint validation; terrain survey validation, honest location capture, footprint evaluation, protected cells, stepped fill vs support pillars, fill/excavation limits, approval-gated removal steps, unknown cells lower confidence; mocked AI proposal accepted/rejected, provider rate-limit and missing-key errors without substitution; bootstrap/detail contract; full simulated job completion from blueprint plan with exact-coordinate placement approvals and restart persistence; saved material checklist progress validation, clamping on blueprint edits, removal pruning, reset and restart persistence |
 | `tests/test_nvidia_live_manual.py` | 1 (skipped unless opted in) | Manual live NVIDIA chat + blueprint proposal test. Run with `RUN_NVIDIA_LIVE=1 NVIDIA_API_KEY=... ../.venv/bin/python -m pytest tests/test_nvidia_live_manual.py -q -s` |
 
 ## Frontend build
@@ -41,7 +41,8 @@ Result: **passed** — `tsc --noEmit` clean, Vite production build produced `fro
 - New **Blueprint & Terrain** page: generate (Exact / Terrain-Adaptive), interactive orbit/zoom/pan 3D preview, top/front/side views, block inspector and edits, material replacement, geometry rebuild, scoped regeneration, saved version restore, approval, exact material checklist, location capture, terrain survey editor with grid helper, protected areas, footprint evaluation.
 - New Build now has an explicit construction-mode selector and corrects the payload to only backend-allowed project fields (extra fields were rejected by strict request validation). Terrain-Adaptive projects open the Blueprint & Terrain page after creation.
 - Plan review text now labels finish materials as exact blueprint counts.
-- The frontend build and type check pass. Real browser interaction with the new page has not yet been clicked through in this session; verify visually in the browser.
+- Added the step-by-step placement guide (current-step blocks outlined in teal, earlier steps dimmed and visible, future blocks hidden, prev/next/select and optional full-blueprint toggle) and saved material checklist progress (per-material gathered count/checkbox, remaining, overall progress bar, reset all).
+- The frontend build and type check pass. Real browser interaction with the new page, including the guide highlighting and checklist controls, has not yet been clicked through in this session; verify visually in the browser.
 
 ## Browser verification (FakeBackend, 2026-12-17 baseline)
 

@@ -39,6 +39,7 @@ from .models import (
     BlueprintEditRequest,
     BlueprintGenerateRequest,
     BlueprintRegenerateRequest,
+    ChecklistProgressUpdate,
     ChatRequest,
     LocationCaptureRequest,
     TerrainEvaluateRequest,
@@ -591,6 +592,11 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
             plan.blueprint_version = int(bp.get("version", 1))
             plan.blueprint_hash = bp.get("design_hash")
         db.save_blueprint(bp)
+        # Keep saved gathering progress valid for the new blueprint totals.
+        db.prune_checklist_progress(
+            project_id,
+            {str(m["material_id"]): int(m["count"]) for m in bp.get("material_totals", []) if m.get("material_id")},
+        )
         hub.publish("blueprint", {"project_id": project_id, "blueprint_id": bp["blueprint_id"], "version": bp.get("version"), "status": bp.get("status")})
         return bp
 
@@ -1268,6 +1274,50 @@ def create_app(config: AppConfig | None = None, *, backend=None, start_hotkey: b
     @app.post(f"{API}/controller/reset-stop")
     def controller_reset_stop() -> dict[str, Any]:
         return engine.reset_stop()
+
+    def _checklist_progress_payload(project_id: str) -> dict[str, Any]:
+        bp = db.get_latest_blueprint(project_id)
+        totals = {str(m["material_id"]): int(m["count"]) for m in (bp or {}).get("material_totals", [])}
+        stored = db.get_checklist_progress(project_id)
+        progress = {mid: min(max(0, int(stored.get(mid, 0))), required) for mid, required in totals.items() if int(stored.get(mid, 0)) > 0}
+        total_required = sum(totals.values())
+        total_gathered = sum(progress.values())
+        return {
+            "progress": progress,
+            "total_required": total_required,
+            "total_gathered": total_gathered,
+            "percent": round(100 * total_gathered / total_required) if total_required else 0,
+            "blueprint_id": (bp or {}).get("blueprint_id"),
+            "blueprint_version": (bp or {}).get("version"),
+        }
+
+    @app.get(f"{API}/projects/{'{project_id}'}/checklist-progress")
+    def get_checklist_progress(project_id: str) -> dict[str, Any]:
+        require_project(project_id)
+        return {"ok": True, **_checklist_progress_payload(project_id)}
+
+    @app.patch(f"{API}/projects/{'{project_id}'}/checklist-progress")
+    def update_checklist_progress(project_id: str, body: ChecklistProgressUpdate) -> dict[str, Any]:
+        require_project(project_id)
+        bp = db.get_latest_blueprint(project_id)
+        if not bp:
+            raise HTTPException(status_code=409, detail="Generate a blueprint before tracking materials.", headers={"X-Error-Code": "blueprint_missing"})
+        material_id = body.material_id.strip().replace("minecraft:", "")
+        totals = {str(m["material_id"]): int(m["count"]) for m in bp.get("material_totals", [])}
+        if material_id not in totals:
+            raise HTTPException(status_code=400, detail=f"Material '{material_id}' is not in the current blueprint checklist.", headers={"X-Error-Code": "checklist_invalid"})
+        required = totals[material_id]
+        if body.gathered > required:
+            raise HTTPException(status_code=400, detail=f"Gathered count {body.gathered} exceeds the required {required} for {material_id}.", headers={"X-Error-Code": "checklist_invalid"})
+        db.set_checklist_progress(project_id, material_id, body.gathered)
+        return {"ok": True, **_checklist_progress_payload(project_id)}
+
+    @app.post(f"{API}/projects/{'{project_id}'}/checklist-progress/reset")
+    def reset_checklist_progress(project_id: str) -> dict[str, Any]:
+        require_project(project_id)
+        db.reset_checklist_progress(project_id)
+        hub.log("Material checklist progress reset for this project.", level="info", category="materials", project_id=project_id)
+        return {"ok": True, **_checklist_progress_payload(project_id)}
 
     @app.post(f"{API}/projects/{'{project_id}'}/materials/ready")
     def mark_materials_ready(project_id: str) -> dict[str, Any]:
